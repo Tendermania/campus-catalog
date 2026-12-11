@@ -467,3 +467,15 @@ input[type=range] { accent-color: var(--accent); width: 180px; }
 .dragging-section .sec-gap.drop-into { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 18px -4px var(--accent); } .dragging-section .sec-gap.drop-into .sec-gap-drop { color: var(--accent-fg); }
 .sec-gap.drop-into { outline: none; }
 .dragging-any .sec.dragging { opacity: .35; }
+
+/* ---- AI revision preview ---- */
+.chips-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.rv { display: flex; flex-direction: column; gap: 16px; padding-bottom: 10px; }
+.rv-ask { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); border: 1px solid var(--accent-line); font-size: 13.5px; } .rv-ask .ic { width: 16px; height: 16px; color: var(--accent); flex: none; margin-top: 2px; }
+.rv-seg { align-self: flex-start; }
+.df { border: 1px solid var(--line-2); border-radius: 12px; overflow: hidden; background: var(--bg-2); font-size: 13.5px; line-height: 1.55; }
+.df-row { display: flex; gap: 10px; padding: 1px 12px; align-items: flex-start; } .df-m { width: 12px; flex: none; text-align: center; font-weight: 700; opacity: .8; } .df-t { white-space: pre-wrap; word-break: break-word; min-width: 0; flex: 1; }
+.df-row.add { background: color-mix(in srgb, var(--ok) 13%, transparent); color: color-mix(in srgb, var(--ok) 70%, #fff); }
+.df-row.del { background: color-mix(in srgb, var(--danger) 13%, transparent); color: color-mix(in srgb, var(--danger) 70%, #fff); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--danger) 50%, transparent); }
+.df-row.same { color: var(--text-2); } .df-skip { padding: 3px 12px; color: var(--text-3); font-size: 12px; background: rgba(255,255,255,.03); text-align: center; }
+.rv-prev { padding: 14px 16px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--bg-2); }

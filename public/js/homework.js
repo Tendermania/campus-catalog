@@ -123,6 +123,56 @@
     paint();
   };
 
+
+  /* ---------- AI revision (edit mode) ---------- */
+  function diffLines(a, b) {
+    const A = a.split('\n'), B = b.split('\n'), n = A.length, m = B.length;
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    const out = []; let i = 0, j = 0;
+    while (i < n && j < m) { if (A[i] === B[j]) { out.push({ t: '=', s: A[i] }); i++; j++; } else if (dp[i + 1][j] >= dp[i][j + 1]) out.push({ t: '-', s: A[i++] }); else out.push({ t: '+', s: B[j++] }); }
+    while (i < n) out.push({ t: '-', s: A[i++] }); while (j < m) out.push({ t: '+', s: B[j++] });
+    return out;
+  }
+  function diffView(oldT, newT) {
+    const ops = diffLines(oldT, newT);
+    if (!ops.some((o) => o.t !== '=')) return h('p', { class: 'muted small' }, 'No changes here.');
+    const keep = ops.map((o) => o.t !== '='), near = ops.map((_, i) => { for (let k = i - 2; k <= i + 2; k++) if (keep[k]) return true; return false; });
+    const rows = []; let hidden = 0;
+    ops.forEach((o, i) => {
+      if (!near[i]) { hidden++; return; }
+      if (hidden) { rows.push(h('div', { class: 'df-skip' }, `… ${App.plural(hidden, 'unchanged line')} …`)); hidden = 0; }
+      rows.push(h('div', { class: 'df-row ' + (o.t === '+' ? 'add' : o.t === '-' ? 'del' : 'same') }, h('span', { class: 'df-m' }, o.t === '=' ? '' : o.t === '+' ? '+' : '−'), h('span', { class: 'df-t' }, o.s || ' ')));
+    });
+    if (hidden) rows.push(h('div', { class: 'df-skip' }, `… ${App.plural(hidden, 'unchanged line')} …`));
+    return h('div', { class: 'df' }, rows);
+  }
+  const QUICK = ['Make it shorter', 'Make it harder', 'Simplify the wording', 'Add an example', 'Add a reflection question', 'Turn it into a checklist'];
+  const textOf = (hw) => (hw.blocks || []).filter((b) => b.type === 'text').map((b) => b.text || '').join('\n\n').trim();
+
+  App.openHwRevision = (c, hw, ask, done) => {
+    const cur = { title: hw.title, text: textOf(hw), rubric: (hw.rubric || '').trim() };
+    const next = { title: '', text: '', rubric: '' };
+    const body = h('div', { class: 'rv' });
+    let modal, view = 'changes';
+    const section = (label, o, n, multi) => {
+      if (o.trim() === n.trim()) return null;
+      return h('div', { class: 'rv-sec' }, h('div', { class: 'bed-label' }, label),
+        view === 'changes' ? diffView(o, n) : h('div', { class: 'prose rv-prev', html: Fmt.render(n) || '<p class="muted">(empty)</p>' }));
+    };
+    const paint = () => {
+      body.replaceChildren(...[
+        h('div', { class: 'rv-ask' }, ic('sparkles'), h('span', null, h('strong', null, 'You asked: '), ask)),
+        h('div', { class: 'seg rv-seg' }, ...[['changes', 'What changed'], ['result', 'How it will look']].map(([k, l]) => h('button', { type: 'button', class: view === k ? 'on' : '', onclick: () => { view = k; paint(); } }, l))),
+        section('Title', cur.title, next.title), section('Instructions', cur.text, next.text), section('Grading notes (private)', cur.rubric, next.rubric),
+        (cur.title.trim() === next.title.trim() && cur.text.trim() === next.text.trim() && cur.rubric.trim() === next.rubric.trim()) ? h('p', { class: 'muted' }, 'The AI didn’t change anything. Try a more specific request.') : null,
+        h('p', { class: 'muted small' }, 'Nothing is saved until you click Apply. Links and files attached to this assignment stay as they are.')].filter(Boolean));
+    };
+    modal = App.modal({ title: 'Review the AI’s changes', subtitle: 'Green lines are added, red lines are removed.', wide: true, className: 'rv-modal', body,
+      actions: [{ label: 'Discard', ghost: true }, { label: 'Apply changes', primary: true, icon: 'check', onClick: () => done(next) }] });
+    return { setResult: (r) => { Object.assign(next, r); paint(); }, cur };
+  };
+
   App.views.homeworkList = (cid) => {
     const c = App.course(cid);
     if (!c) return App.notFound('That course doesn’t exist.');
@@ -198,6 +248,43 @@
         h('button', { class: 'btn sm danger', onclick: async () => { if (await App.confirm(`Delete “${hw.title}”?`, { danger: true, okLabel: 'Delete' })) { c.homework.splice(idx, 1); App.save(); App.go(`#/c/${c.id}/hw`); } } }, ic('trash'), 'Delete homework')));
     }
 
+
+    /* AI revision (edit mode only) */
+    let revCard = null;
+    if (edit) {
+      const ask = h('textarea', { class: 'input', rows: 3, placeholder: 'What should change? e.g. “Make it about 15 minutes of work and add a short example.”', 'aria-label': 'What to change' });
+      App.autosize(ask);
+      const go = h('button', { class: 'btn primary', type: 'button' }, ic('sparkles'), h('span', null, 'Preview AI revision'));
+      let working = false;
+      go.addEventListener('click', async () => {
+        const want = ask.value.trim();
+        if (!want) { App.toast('Tell the AI what to change first.', { type: 'error' }); ask.focus(); return; }
+        if (!App.ai.ready()) { App.toast('Connect your AI first: add a server URL and model in Settings.', { type: 'error', action: { label: 'Open settings', onClick: () => App.go('#/settings') } }); return; }
+        if (working) return; working = true; go.disabled = true; go.querySelector('span:last-child').textContent = 'Revising…';
+        try {
+          const j = await App.ai.json([
+            { role: 'system', content: 'You edit homework assignments for an online course. Apply ONLY the change the course owner asks for and keep everything else exactly as it is (same wording, same markdown structure). Reply with ONLY a JSON object, no prose and no code fences, with keys "title", "instructions" (the FULL revised markdown text) and "rubric" (the FULL private grading notes, unchanged unless the request affects them).' },
+            { role: 'user', content: `Course: ${c.title}\n\nCurrent title: ${hw.title}\n\nCurrent instructions:\n${textOf(hw) || '(empty)'}\n\nCurrent grading notes:\n${(hw.rubric || '').trim() || '(empty)'}\n\nRequested change: ${want}` },
+          ]);
+          const next = { title: String(j.title || hw.title).trim(), text: String(j.instructions != null ? j.instructions : textOf(hw)).trim(), rubric: String(j.rubric != null ? j.rubric : hw.rubric || '').trim() };
+          const rev = App.openHwRevision(c, hw, want, (n) => {
+            const snap = { title: hw.title, blocks: JSON.parse(JSON.stringify(hw.blocks || [])), rubric: hw.rubric || '' };
+            hw.title = n.title || hw.title; hw.rubric = n.rubric;
+            hw.blocks = [{ id: App.uid('b_'), type: 'text', text: n.text }, ...(hw.blocks || []).filter((b) => b.type !== 'text')];
+            touch(); App.refresh();
+            App.toast('Changes applied.', { type: 'success', action: { label: 'Undo', onClick: () => { hw.title = snap.title; hw.blocks = snap.blocks; hw.rubric = snap.rubric; touch(); App.refresh(); } } });
+          });
+          rev.setResult(next);
+        } catch (e) { App.toast(e.message, { type: 'error' }); }
+        working = false; go.disabled = false; go.querySelector('span:last-child').textContent = 'Preview AI revision';
+      });
+      revCard = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Revise with AI'), h('span', { class: 'pill' }, 'Only visible in edit mode')),
+        h('p', { class: 'muted small', style: { marginTop: '-6px', marginBottom: '12px' } }, 'Describe a change and the AI rewrites this assignment. You’ll see exactly what changed and approve it before anything is saved.'),
+        ask, h('div', { class: 'chips-row' }, ...QUICK.map((q) => h('button', { type: 'button', class: 'chip btn-chip', onclick: () => { ask.value = (ask.value.trim() ? ask.value.trim() + ' ' : '') + q + '.'; ask.dispatchEvent(new Event('input')); ask.focus(); } }, q))),
+        h('div', { class: 'row end', style: { marginTop: '14px' } }, go),
+        !App.ai.ready() ? h('p', { class: 'muted small tip' }, ic('info'), 'This needs a model. ', h('a', { href: '#/settings' }, 'Connect your AI in Settings'), '.') : null);
+    }
+
     /* answer */
     const answer = h('textarea', { class: 'input answer', rows: 8, placeholder: 'Write your answer here. It saves automatically.', value: hw.answer || '' });
     const fit = App.autosize(answer);
@@ -251,7 +338,7 @@
       h('div', { class: 'row end' }, stopBtn, evalBtn),
       !App.ai.ready() ? h('p', { class: 'muted small tip' }, ic('info'), 'AI feedback needs a model. ', h('a', { href: '#/settings' }, 'Connect your local AI in Settings'), '.') : null);
     paintFb(); words();
-    const page = h('div', { class: 'page narrow' }, top, h('div', { class: 'lt-row' }, h('div', { class: 'lt-t' }, titleEl), doneBtn), instr, rubric, resp, fbHead, fbList);
+    const page = h('div', { class: 'page narrow' }, top, h('div', { class: 'lt-row' }, h('div', { class: 'lt-t' }, titleEl), edit ? null : doneBtn), instr, ...(edit ? [revCard, rubric] : [resp, fbHead, fbList]));
     return page;
   };
 })();
