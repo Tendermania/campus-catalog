@@ -12,7 +12,7 @@
     c.homework.splice(ri + (pos === 'after' ? 1 : 0), 0, x);
     App.save(); App.refresh();
   }
-  const newHw = (c, title) => { const hw = { id: App.uid('h_'), title, cover: { hue: null, image: null }, blocks: [], rubric: '', answer: '', feedback: [], done: false, updatedAt: Date.now() }; c.homework.push(hw); App.save(); return hw; };
+  const newHw = (c, title) => { const hw = { id: App.uid('h_'), title, cover: { hue: null, image: null }, blocks: [], rubric: '', template: '', answer: '', feedback: [], done: false, updatedAt: Date.now() }; c.homework.push(hw); App.save(); return hw; };
 
 
   /* ---------- generate homework from the course content (AI) ---------- */
@@ -23,11 +23,17 @@
     reflect: ['Reflection questions', 'Short-answer questions that test understanding.'],
     quiz: ['Short quiz', 'Eight to ten quick questions, no answer key shown to the student.'],
   };
+  const LAYOUTS = {
+    bullets: ['Bullet points', 'a short intro line, then bullet points (- ) for every task or question'],
+    headings: ['Headings + bullets', '## headings for each part, with bullet points (- ) under each'],
+    numbered: ['Numbered steps', 'numbered steps (1. 2. 3.) in the order the student should do them'],
+    prose: ['Short paragraphs', 'short paragraphs, with bullet points only where a list is natural'],
+  };
   App.openHwGen = (c) => {
     const lessons = c.sections.flatMap((s) => s.lessons.map((l) => ({ s, l, text: App.blocksToPlain(l.blocks).trim() })));
     if (!lessons.length) { App.toast('Add some lessons first. Homework is generated from them.', { type: 'error' }); return; }
     const pick = new Set(lessons.map((x) => x.l.id));
-    const st = { per: 'section', style: 'mixed', extra: '', results: null, busy: false };
+    const st = { per: 'section', style: 'mixed', layout: 'bullets', template: true, extra: '', results: null, busy: false };
     const body = h('div', { class: 'hg' });
     let modal, abort = null;
 
@@ -52,12 +58,12 @@
         for (let i = 0; i < gs.length; i++) {
           st.progress = `Writing ${i + 1} of ${gs.length}: ${gs[i].title}`; paintProgress();
           const j = await App.ai.json([
-            { role: 'system', content: 'You write homework assignments for an online course. Reply with ONLY a JSON object, no prose and no code fences. Keys: "title" (short), "instructions" (markdown: use ## headings, - bullet lists, **bold**; address the student as "you"), "rubric" (private grading notes for a coach: what a strong answer contains, common mistakes). Base everything strictly on the course material given. Never invent facts that are not in it.' },
+            { role: 'system', content: 'You write homework assignments for an online course. Reply with ONLY a JSON object, no prose and no code fences. Keys: "title" (short), "instructions" (markdown, address the student as "you"; layout: ' + LAYOUTS[st.layout][1] + '. ' + FORMAT_HELP + '), "rubric" (private grading notes for a coach: what a strong answer contains, common mistakes)' + (st.template ? ', "template" (the answer layout the student fills in: markdown ## headings with "- " prompts under them, matching the questions asked)' : '') + '. Base everything strictly on the course material given. Never invent facts that are not in it.' },
             { role: 'user', content: `Course: ${c.title}\n${c.description ? 'About: ' + c.description + '\n' : ''}Write ONE homework assignment for: "${gs[i].title}".\nStyle: ${STYLES[st.style][0]}. ${STYLES[st.style][1]}\n${st.extra.trim() ? 'Extra instructions from the course owner: ' + st.extra.trim() + '\n' : ''}${existing ? 'Existing assignments (do not duplicate): ' + existing + '\n' : ''}\nCourse material (lesson titles and written notes; the videos themselves are not available):\n\n${material(gs[i])}` },
           ]);
           const instr = String(j.instructions || '').trim();
           if (!instr) throw new Error('The AI returned an assignment with no instructions. Try again.');
-          st.results.push({ id: App.uid('g_'), title: String(j.title || 'Homework: ' + gs[i].title).trim().slice(0, 120), text: instr, rubric: String(j.rubric || '').trim(), keep: true });
+          st.results.push({ id: App.uid('g_'), title: String(j.title || 'Homework: ' + gs[i].title).trim().slice(0, 120), text: instr, rubric: String(j.rubric || '').trim(), template: st.template ? String(j.template || '').trim() : '', keep: true });
         }
       } catch (e) { App.toast(e.message, { type: 'error' }); if (!st.results.length) st.results = null; }
       st.busy = false; paint();
@@ -77,6 +83,15 @@
           ...st.results.map((r) => h('div', { class: 'hg-res' + (r.keep ? '' : ' off') },
             h('div', { class: 'hg-res-h' }, h('input', { type: 'checkbox', checked: r.keep || undefined, 'aria-label': 'Keep this assignment', onchange: (e) => { r.keep = e.target.checked; paint(); } }), h('input', { class: 'input', value: r.title, 'aria-label': 'Title', oninput: (e) => { r.title = e.target.value; } })),
             (() => { const ta = h('textarea', { class: 'input hg-ta', rows: 8, 'aria-label': 'Instructions', oninput: (e) => { r.text = e.target.value; } }, r.text); ta.value = r.text; return ta; })(),
+            h('div', { class: 'hg-refine' }, (() => { const inp = h('input', { class: 'input', placeholder: 'Refine this one: e.g. “use bullet points”, “make it shorter”…', 'aria-label': 'Refine this assignment', value: r.ask || '', oninput: (e) => { r.ask = e.target.value; } });
+              const go = h('button', { class: 'btn sm', type: 'button' }, ic('sparkles'), 'Refine'); const undo = r.prev ? h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { Object.assign(r, r.prev); r.prev = null; paint(); } }, ic('refresh'), 'Undo refine') : null;
+              const doIt = async () => { const want = (r.ask || '').trim(); if (!want) { inp.focus(); return; } if (!App.ai.ready()) { App.toast('Connect your AI in Settings first.', { type: 'error' }); return; }
+                go.disabled = true; go.lastChild.textContent = ' Refining…';
+                try { const n = await App.aiReviseAssignment(c, { title: r.title, text: r.text, rubric: r.rubric, template: r.template }, want, false); r.prev = { title: r.title, text: r.text, rubric: r.rubric, template: r.template }; Object.assign(r, { title: n.title, text: n.text, rubric: n.rubric, template: n.template }); r.ask = ''; paint(); }
+                catch (e) { App.toast(e.message, { type: 'error' }); go.disabled = false; go.lastChild.textContent = 'Refine'; } };
+              go.addEventListener('click', doIt); inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doIt(); } });
+              return h('div', { class: 'row' }, inp, go, undo); })()),
+            r.template ? h('details', { class: 'hg-rub' }, h('summary', null, 'Response layout students can start from'), (() => { const ta = h('textarea', { class: 'input hg-ta', rows: 5, oninput: (e) => { r.template = e.target.value; } }, r.template); ta.value = r.template; return ta; })()) : null,
             r.rubric ? h('details', { class: 'hg-rub' }, h('summary', null, 'Private grading notes (used when the AI reviews answers)'), (() => { const ta = h('textarea', { class: 'input hg-ta', rows: 4, oninput: (e) => { r.rubric = e.target.value; } }, r.rubric); ta.value = r.rubric; return ta; })()) : null)),
           h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { st.results = null; paint(); } }, ic('arrow-left'), 'Back to options'));
         modal.hint.textContent = `${st.results.filter((r) => r.keep).length} of ${st.results.length} will be added`; return;
@@ -101,6 +116,8 @@
             h('label', { class: 'field' }, h('span', null, 'How many assignments'), h('select', { class: 'input', onchange: (e) => { st.per = e.target.value; paint(); } },
               h('option', { value: 'section', selected: st.per === 'section' || undefined }, 'One per ' + App.layoutOf(c).section.toLowerCase()), h('option', { value: 'lesson', selected: st.per === 'lesson' || undefined }, 'One per lesson'), h('option', { value: 'course', selected: st.per === 'course' || undefined }, 'One for everything selected'))),
             h('label', { class: 'field' }, h('span', null, 'Style'), h('select', { class: 'input', onchange: (e) => { st.style = e.target.value; paint(); } }, ...Object.entries(STYLES).map(([k, v]) => h('option', { value: k, selected: st.style === k || undefined }, v[0])))),
+            h('label', { class: 'field' }, h('span', null, 'Text layout'), h('select', { class: 'input', onchange: (e) => { st.layout = e.target.value; } }, ...Object.entries(LAYOUTS).map(([k, v]) => h('option', { value: k, selected: st.layout === k || undefined }, v[0])))),
+            h('label', { class: 'switch', style: { marginTop: '2px' } }, h('input', { type: 'checkbox', checked: st.template || undefined, onchange: (e) => { st.template = e.target.checked; } }), h('i'), h('span', null, 'Also write a response layout for students')),
             h('small', { class: 'muted' }, STYLES[st.style][1]),
             h('label', { class: 'field' }, h('span', null, 'Anything else? (optional)'), h('textarea', { class: 'input', rows: 3, placeholder: 'e.g. Make them about 20 minutes each. Focus on outreach.', oninput: (e) => { st.extra = e.target.value; } }, st.extra)))),
         noNotes ? h('p', { class: 'muted small' }, ic('info'), ` ${App.plural(noNotes, 'selected lesson')} ${noNotes === 1 ? 'has' : 'have'} no written notes. The AI only sees what’s written, not what’s said in the videos, so it will go by the title alone for ${noNotes === 1 ? 'that one' : 'those'}.`) : null);
@@ -114,7 +131,7 @@
         if (st.results) {
           const keep = st.results.filter((r) => r.keep && r.title.trim());
           if (!keep.length) { App.toast('Nothing ticked to add.', { type: 'error' }); return false; }
-          keep.forEach((r) => { const hw = newHw(c, r.title.trim()); hw.blocks = [{ id: App.uid('b_'), type: 'text', text: r.text.trim() }]; hw.rubric = r.rubric; });
+          keep.forEach((r) => { const hw = newHw(c, r.title.trim()); hw.blocks = [{ id: App.uid('b_'), type: 'text', text: r.text.trim() }]; hw.rubric = r.rubric; hw.template = r.template || ''; });
           App.save(); App.refresh(); App.toast(`Added ${App.plural(keep.length, 'assignment')}.`, { type: 'success' });
           return;
         }
@@ -147,30 +164,41 @@
     if (hidden) rows.push(h('div', { class: 'df-skip' }, `… ${App.plural(hidden, 'unchanged line')} …`));
     return h('div', { class: 'df' }, rows);
   }
-  const QUICK = ['Make it shorter', 'Make it harder', 'Simplify the wording', 'Add an example', 'Add a reflection question', 'Turn it into a checklist'];
+  const QUICK = ['Make it shorter', 'Make it harder', 'Simplify the wording', 'Add an example', 'Add a reflection question'];
+  const LAYOUT_Q = ['Use bullet points', 'Number the steps', 'Add headings', 'Add a checklist', 'Add a response layout'];
   const textOf = (hw) => (hw.blocks || []).filter((b) => b.type === 'text').map((b) => b.text || '').join('\n\n').trim();
 
-  App.openHwRevision = (c, hw, ask, done) => {
-    const cur = { title: hw.title, text: textOf(hw), rubric: (hw.rubric || '').trim() };
-    const next = { title: '', text: '', rubric: '' };
+  // Shows what would change (red/green lines) and only saves when you click Apply.
+  App.openDiffPreview = ({ ask, sections, applyLabel = 'Apply changes', title = 'Review the AI’s changes', onApply }) => {
+    const changed = sections.filter((x) => String(x.old || '').trim() !== String(x.new || '').trim());
     const body = h('div', { class: 'rv' });
-    let modal, view = 'changes';
-    const section = (label, o, n, multi) => {
-      if (o.trim() === n.trim()) return null;
-      return h('div', { class: 'rv-sec' }, h('div', { class: 'bed-label' }, label),
-        view === 'changes' ? diffView(o, n) : h('div', { class: 'prose rv-prev', html: Fmt.render(n) || '<p class="muted">(empty)</p>' }));
-    };
+    let view = 'changes';
     const paint = () => {
       body.replaceChildren(...[
-        h('div', { class: 'rv-ask' }, ic('sparkles'), h('span', null, h('strong', null, 'You asked: '), ask)),
-        h('div', { class: 'seg rv-seg' }, ...[['changes', 'What changed'], ['result', 'How it will look']].map(([k, l]) => h('button', { type: 'button', class: view === k ? 'on' : '', onclick: () => { view = k; paint(); } }, l))),
-        section('Title', cur.title, next.title), section('Instructions', cur.text, next.text), section('Grading notes (private)', cur.rubric, next.rubric),
-        (cur.title.trim() === next.title.trim() && cur.text.trim() === next.text.trim() && cur.rubric.trim() === next.rubric.trim()) ? h('p', { class: 'muted' }, 'The AI didn’t change anything. Try a more specific request.') : null,
-        h('p', { class: 'muted small' }, 'Nothing is saved until you click Apply. Links and files attached to this assignment stay as they are.')].filter(Boolean));
+        ask ? h('div', { class: 'rv-ask' }, ic('sparkles'), h('span', null, h('strong', null, 'You asked: '), ask)) : null,
+        changed.length ? h('div', { class: 'seg rv-seg' }, ...[['changes', 'What changed'], ['result', 'How it will look']].map(([k, l]) => h('button', { type: 'button', class: view === k ? 'on' : '', onclick: () => { view = k; paint(); } }, l))) : null,
+        ...changed.map((x) => h('div', { class: 'rv-sec' }, h('div', { class: 'bed-label' }, x.label),
+          view === 'changes' ? diffView(String(x.old || ''), String(x.new || '')) : h('div', { class: 'prose rv-prev', html: Fmt.render(x.new) || '<p class="muted">(empty)</p>' }))),
+        !changed.length ? h('p', { class: 'muted' }, 'The AI didn’t change anything. Try a more specific request.') : null,
+        h('p', { class: 'muted small' }, 'Nothing is saved until you click ' + applyLabel + '.')].filter(Boolean));
     };
-    modal = App.modal({ title: 'Review the AI’s changes', subtitle: 'Green lines are added, red lines are removed.', wide: true, className: 'rv-modal', body,
-      actions: [{ label: 'Discard', ghost: true }, { label: 'Apply changes', primary: true, icon: 'check', onClick: () => done(next) }] });
-    return { setResult: (r) => { Object.assign(next, r); paint(); }, cur };
+    const modal = App.modal({ title, subtitle: 'Green lines are added, red lines are removed.', wide: true, className: 'rv-modal', body,
+      actions: [{ label: 'Discard', ghost: true }, { label: applyLabel, primary: true, icon: 'check', onClick: () => { if (!changed.length) { App.toast('Nothing to apply.', { type: 'error' }); return false; } onApply(); } }] });
+    paint(); return modal;
+  };
+
+  const FORMAT_HELP = 'Format for easy reading: a one-line intro, then short bullet points (- ) or numbered steps (1. ), with ## headings for distinct parts and **bold** for key terms. Avoid long paragraphs.';
+  const REV_SYS = 'You edit homework assignments for an online course. Reply with ONLY a JSON object, no prose and no code fences, with keys "title", "instructions" (the FULL revised markdown), "rubric" (the FULL private grading notes) and "template" (the FULL response layout: a skeleton of ## headings and "- " prompts the student fills in; may be empty). Apply ONLY the requested change and keep everything else exactly as it is. ' + FORMAT_HELP;
+  const FMT_SYS = 'You only fix the LAYOUT and formatting of homework text. Reply with ONLY a JSON object, no prose and no code fences, with keys "title", "instructions", "rubric" and "template" (each the FULL text). Do not change the meaning, requirements or difficulty, and keep the wording wherever you can: just split run-on text into bullet points / numbered steps, add short ## headings, bold key terms and fix spacing. ' + FORMAT_HELP;
+  const cleanFence = (t) => String(t || '').replace(/^\s*```[a-z]*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
+  // Ask the AI to revise an assignment. Returns { title, text, rubric, template }.
+  App.aiReviseAssignment = async (c, cur, want, formatOnly) => {
+    const j = await App.ai.json([
+      { role: 'system', content: formatOnly ? FMT_SYS : REV_SYS },
+      { role: 'user', content: `Course: ${c.title}\n\nCurrent title: ${cur.title}\n\nCurrent instructions:\n${cur.text || '(empty)'}\n\nCurrent grading notes:\n${cur.rubric || '(empty)'}\n\nCurrent response layout:\n${cur.template || '(empty)'}\n\n${formatOnly ? 'Formatting request' : 'Requested change'}: ${want}` },
+    ]);
+    const pick = (k, d) => (j[k] != null ? String(j[k]).trim() : d);
+    return { title: pick('title', cur.title) || cur.title, text: pick('instructions', cur.text), rubric: pick('rubric', cur.rubric), template: pick('template', cur.template) };
   };
 
   App.views.homeworkList = (cid) => {
@@ -249,40 +277,72 @@
     }
 
 
-    /* AI revision (edit mode only) */
-    let revCard = null;
+    /* snapshot + apply a revision, with Undo */
+    const snapOf = () => ({ title: hw.title, blocks: JSON.parse(JSON.stringify(hw.blocks || [])), rubric: hw.rubric || '', template: hw.template || '' });
+    const restore = (sn) => { hw.title = sn.title; hw.blocks = sn.blocks; hw.rubric = sn.rubric; hw.template = sn.template; touch(); App.refresh(); };
+    const curOf = () => ({ title: hw.title, text: textOf(hw), rubric: (hw.rubric || '').trim(), template: (hw.template || '').trim() });
+    const applyRev = (n) => {
+      const sn = snapOf();
+      hw.title = n.title || hw.title; hw.rubric = n.rubric; hw.template = n.template;
+      hw.blocks = [{ id: App.uid('b_'), type: 'text', text: n.text }, ...(hw.blocks || []).filter((b) => b.type !== 'text')];
+      touch(); App.refresh();
+      App.toast('Changes applied.', { type: 'success', action: { label: 'Undo', onClick: () => restore(sn) } });
+    };
+    const previewRev = (want, n) => App.openDiffPreview({ ask: want, onApply: () => applyRev(n), sections: [
+      { label: 'Title', old: hw.title, new: n.title }, { label: 'Instructions', old: textOf(hw), new: n.text },
+      { label: 'Response layout', old: hw.template || '', new: n.template }, { label: 'Grading notes (private)', old: hw.rubric || '', new: n.rubric }] });
+
+    /* AI revision + layout (edit mode only) */
+    let revCard = null, layoutCard = null;
     if (edit) {
       const ask = h('textarea', { class: 'input', rows: 3, placeholder: 'What should change? e.g. “Make it about 15 minutes of work and add a short example.”', 'aria-label': 'What to change' });
       App.autosize(ask);
       const go = h('button', { class: 'btn primary', type: 'button' }, ic('sparkles'), h('span', null, 'Preview AI revision'));
+      const fmt = h('button', { class: 'btn', type: 'button', title: 'Only changes layout: bullets, numbering, headings. Keeps your wording.' }, ic('layers'), h('span', null, 'Improve formatting'));
       let working = false;
-      go.addEventListener('click', async () => {
-        const want = ask.value.trim();
+      const run = async (btn, label, formatOnly) => {
+        let want = ask.value.trim();
+        if (!want && formatOnly) want = 'Tidy the layout: split long text into bullet points and numbered steps, add short headings, bold the key terms.';
         if (!want) { App.toast('Tell the AI what to change first.', { type: 'error' }); ask.focus(); return; }
         if (!App.ai.ready()) { App.toast('Connect your AI first: add a server URL and model in Settings.', { type: 'error', action: { label: 'Open settings', onClick: () => App.go('#/settings') } }); return; }
-        if (working) return; working = true; go.disabled = true; go.querySelector('span:last-child').textContent = 'Revising…';
+        if (working) return; working = true; go.disabled = fmt.disabled = true; btn.querySelector('span:last-child').textContent = 'Working…';
+        try { previewRev(want, await App.aiReviseAssignment(c, curOf(), want, formatOnly)); }
+        catch (e) { App.toast(e.message, { type: 'error' }); }
+        working = false; go.disabled = fmt.disabled = false; btn.querySelector('span:last-child').textContent = label;
+      };
+      go.addEventListener('click', () => run(go, 'Preview AI revision', false));
+      fmt.addEventListener('click', () => run(fmt, 'Improve formatting', true));
+      const chip = (q) => h('button', { type: 'button', class: 'chip btn-chip', onclick: () => { ask.value = (ask.value.trim() ? ask.value.trim() + ' ' : '') + q + '.'; ask.dispatchEvent(new Event('input')); ask.focus(); } }, q);
+      revCard = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Revise with AI'), h('span', { class: 'pill' }, 'Only visible in edit mode')),
+        h('p', { class: 'muted small', style: { marginTop: '-6px', marginBottom: '12px' } }, 'Describe a change, or just tap Improve formatting. You’ll see exactly what changed and approve it before anything is saved.'),
+        ask,
+        h('div', { class: 'chips-row' }, h('span', { class: 'chips-lbl' }, 'Content'), ...QUICK.map(chip)),
+        h('div', { class: 'chips-row' }, h('span', { class: 'chips-lbl' }, 'Layout'), ...LAYOUT_Q.map(chip)),
+        h('div', { class: 'row end', style: { marginTop: '14px' } }, fmt, go),
+        !App.ai.ready() ? h('p', { class: 'muted small tip' }, ic('info'), 'This needs a model. ', h('a', { href: '#/settings' }, 'Connect your AI in Settings'), '.') : null);
+
+      // the response layout: a starting skeleton for the student's answer
+      const tpl = h('textarea', { class: 'input', rows: 6, placeholder: 'Optional. A skeleton students can start their answer from, e.g.\n## What I did\n- \n## What I learned\n- ', 'aria-label': 'Response layout' });
+      tpl.value = hw.template || '';
+      tpl.addEventListener('input', () => { hw.template = tpl.value; touch(); });
+      App.autosize(tpl);
+      const gen = h('button', { class: 'btn', type: 'button' }, ic('sparkles'), h('span', null, 'Generate layout with AI'));
+      gen.addEventListener('click', async () => {
+        if (!App.ai.ready()) { App.toast('Connect your AI first: add a server URL and model in Settings.', { type: 'error', action: { label: 'Open settings', onClick: () => App.go('#/settings') } }); return; }
+        gen.disabled = true; gen.querySelector('span:last-child').textContent = 'Working…';
         try {
           const j = await App.ai.json([
-            { role: 'system', content: 'You edit homework assignments for an online course. Apply ONLY the change the course owner asks for and keep everything else exactly as it is (same wording, same markdown structure). Reply with ONLY a JSON object, no prose and no code fences, with keys "title", "instructions" (the FULL revised markdown text) and "rubric" (the FULL private grading notes, unchanged unless the request affects them).' },
-            { role: 'user', content: `Course: ${c.title}\n\nCurrent title: ${hw.title}\n\nCurrent instructions:\n${textOf(hw) || '(empty)'}\n\nCurrent grading notes:\n${(hw.rubric || '').trim() || '(empty)'}\n\nRequested change: ${want}` },
-          ]);
-          const next = { title: String(j.title || hw.title).trim(), text: String(j.instructions != null ? j.instructions : textOf(hw)).trim(), rubric: String(j.rubric != null ? j.rubric : hw.rubric || '').trim() };
-          const rev = App.openHwRevision(c, hw, want, (n) => {
-            const snap = { title: hw.title, blocks: JSON.parse(JSON.stringify(hw.blocks || [])), rubric: hw.rubric || '' };
-            hw.title = n.title || hw.title; hw.rubric = n.rubric;
-            hw.blocks = [{ id: App.uid('b_'), type: 'text', text: n.text }, ...(hw.blocks || []).filter((b) => b.type !== 'text')];
-            touch(); App.refresh();
-            App.toast('Changes applied.', { type: 'success', action: { label: 'Undo', onClick: () => { hw.title = snap.title; hw.blocks = snap.blocks; hw.rubric = snap.rubric; touch(); App.refresh(); } } });
-          });
-          rev.setResult(next);
+            { role: 'system', content: 'You design the answer layout for a homework assignment. Reply with ONLY a JSON object {"template": "..."} where template is markdown the student will fill in: ## headings for each part the assignment asks for, with "- " bullet prompts under them (short, e.g. "- My answer:"). Match what the assignment asks for. No more than about 8 headings. ' + FORMAT_HELP },
+            { role: 'user', content: `Assignment: ${hw.title}\n\n${textOf(hw) || '(no instructions yet)'}\n\n${hw.template ? 'Current layout to improve:\n' + hw.template : ''}` }]);
+          const t = String(j.template || '').trim(); if (!t) throw new Error('The AI returned no layout. Try again.');
+          App.openDiffPreview({ ask: hw.template ? 'Improve the response layout' : 'Generate a response layout', applyLabel: 'Use this layout', sections: [{ label: 'Response layout', old: hw.template || '', new: t }],
+            onApply: () => { const sn = snapOf(); hw.template = t; touch(); App.refresh(); App.toast('Layout added.', { type: 'success', action: { label: 'Undo', onClick: () => restore(sn) } }); } });
         } catch (e) { App.toast(e.message, { type: 'error' }); }
-        working = false; go.disabled = false; go.querySelector('span:last-child').textContent = 'Preview AI revision';
+        gen.disabled = false; gen.querySelector('span:last-child').textContent = 'Generate layout with AI';
       });
-      revCard = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Revise with AI'), h('span', { class: 'pill' }, 'Only visible in edit mode')),
-        h('p', { class: 'muted small', style: { marginTop: '-6px', marginBottom: '12px' } }, 'Describe a change and the AI rewrites this assignment. You’ll see exactly what changed and approve it before anything is saved.'),
-        ask, h('div', { class: 'chips-row' }, ...QUICK.map((q) => h('button', { type: 'button', class: 'chip btn-chip', onclick: () => { ask.value = (ask.value.trim() ? ask.value.trim() + ' ' : '') + q + '.'; ask.dispatchEvent(new Event('input')); ask.focus(); } }, q))),
-        h('div', { class: 'row end', style: { marginTop: '14px' } }, go),
-        !App.ai.ready() ? h('p', { class: 'muted small tip' }, ic('info'), 'This needs a model. ', h('a', { href: '#/settings' }, 'Connect your AI in Settings'), '.') : null);
+      layoutCard = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Response layout'), h('span', { class: 'pill' }, 'Optional')),
+        h('p', { class: 'muted small', style: { marginTop: '-6px', marginBottom: '12px' } }, 'A skeleton of headings and bullet prompts. Students get a “Use the suggested layout” button in their response box.'),
+        App.mdTools(tpl), tpl, h('div', { class: 'row end', style: { marginTop: '12px' } }, gen));
     }
 
     /* answer */
@@ -334,11 +394,31 @@
       paintFb(); words();
     });
 
-    const resp = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Your response'), count), answer,
-      h('div', { class: 'row end' }, stopBtn, evalBtn),
+    const fmtAns = h('button', { class: 'btn', type: 'button', title: 'Adds bullet points and headings to your answer. You preview it first.' }, ic('layers'), h('span', null, 'Format with AI'));
+    fmtAns.addEventListener('click', async () => {
+      const text = answer.value.trim(); if (!text) { App.toast('Write something first.', { type: 'error' }); return; }
+      if (!App.ai.ready()) { App.toast('Connect your AI first: add a server URL and model in Settings.', { type: 'error', action: { label: 'Open settings', onClick: () => App.go('#/settings') } }); return; }
+      fmtAns.disabled = true; fmtAns.querySelector('span:last-child').textContent = 'Formatting…';
+      try {
+        const out = cleanFence(App.ai.clean(await App.ai.chat({ stream: false, messages: [
+          { role: 'system', content: 'You only fix the LAYOUT of a student\'s homework answer. Keep their own words, meaning and ideas exactly: do not add, remove, correct or improve any content. Split run-on text into markdown bullet points ("- ") or numbered steps ("1. "), add short "## " headings only where the answer has clearly separate parts, bold nothing unless it is already emphasised, and fix spacing. Reply with ONLY the reformatted answer.' },
+          { role: 'user', content: `Assignment: ${hw.title}\n${hw.template ? '\nSuggested layout (follow it if it fits):\n' + hw.template + '\n' : ''}\nAnswer to reformat:\n${text}` }] })));
+        if (!out) throw new Error('The model returned nothing. Try again.');
+        App.openDiffPreview({ ask: 'Format my answer', applyLabel: 'Use this version', sections: [{ label: 'Your response', old: text, new: out }],
+          onApply: () => { const before = answer.value; answer.value = out; hw.answer = out; touch(); fit(); words(); App.toast('Answer formatted.', { type: 'success', action: { label: 'Undo', onClick: () => { answer.value = before; hw.answer = before; touch(); fit(); words(); } } }); } });
+      } catch (e) { App.toast(e.message, { type: 'error' }); }
+      fmtAns.disabled = false; fmtAns.querySelector('span:last-child').textContent = 'Format with AI';
+    });
+    const useTpl = hw.template && hw.template.trim() ? h('button', { class: 'btn sm', type: 'button', onclick: async () => {
+      if (answer.value.trim() && !(await App.confirm('Add the suggested layout below what you’ve already written?', { okLabel: 'Add layout' }))) return;
+      answer.value = (answer.value.trim() ? answer.value.trim() + '\n\n' : '') + hw.template.trim() + '\n'; hw.answer = answer.value; touch(); fit(); words(); answer.focus();
+    } }, ic('layers'), 'Use the suggested layout') : null;
+    const resp = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Your response'), count),
+      h('div', { class: 'row md-row' }, App.mdTools(answer), h('span', { class: 'sp' }), useTpl), answer,
+      h('div', { class: 'row end' }, stopBtn, fmtAns, evalBtn),
       !App.ai.ready() ? h('p', { class: 'muted small tip' }, ic('info'), 'AI feedback needs a model. ', h('a', { href: '#/settings' }, 'Connect your local AI in Settings'), '.') : null);
     paintFb(); words();
-    const page = h('div', { class: 'page narrow' }, top, h('div', { class: 'lt-row' }, h('div', { class: 'lt-t' }, titleEl), edit ? null : doneBtn), instr, ...(edit ? [revCard, rubric] : [resp, fbHead, fbList]));
+    const page = h('div', { class: 'page narrow' }, top, h('div', { class: 'lt-row' }, h('div', { class: 'lt-t' }, titleEl), edit ? null : doneBtn), instr, ...(edit ? [revCard, layoutCard, rubric] : [resp, fbHead, fbList]));
     return page;
   };
 })();

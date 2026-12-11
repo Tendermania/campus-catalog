@@ -65,6 +65,11 @@
     ta.dispatchEvent(new Event('input'));
   }
 
+  // Small formatting toolbar for any textarea (bold, italic, heading, bullets, numbers, quote).
+  App.mdTools = (ta) => h('div', { class: 'bed-tools md-tools', role: 'toolbar', 'aria-label': 'Formatting' },
+    ...[['B', 'Bold', () => wrapSel(ta, '**')], ['I', 'Italic', () => wrapSel(ta, '*')], ['H', 'Heading', () => prefixLines(ta, '## ')], ['•', 'Bulleted list', () => prefixLines(ta, '- ')], ['1.', 'Numbered list', () => prefixLines(ta, '1. ')], ['“', 'Quote', () => prefixLines(ta, '> ')]]
+      .map(([t, title, fn]) => h('button', { class: 'tool-btn', type: 'button', title, 'aria-label': title, onclick: fn }, t)));
+
   // owner.blocks is edited in place. onChange fires on every edit.
   App.blocksEditor = (owner, { onChange = () => {}, label = 'Content' } = {}) => {
     owner.blocks = owner.blocks || [];

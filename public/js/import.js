@@ -124,6 +124,39 @@
       if (added || st.ignored) { buildPlan(); paint(); }
     }
 
+    // Linked entries come from the OS picker / folder scan: we keep only the path, nothing is copied.
+    function addLinked(list) {
+      let added = 0;
+      for (const f of list) {
+        const isVideo = f.kind === 'video';
+        if (st.provided.some((e) => e.linkPath === f.path)) continue;
+        const parts = f.rel.split('/');
+        st.provided.push({ id: App.uid('f_'), file: { name: f.name, size: f.size }, name: f.name, rel: f.rel, isVideo, linkPath: isVideo ? f.path : null, content: f.content || '', dir: parts.length > 2 ? parts.slice(1, -1).join(' / ') : '', root: parts.length > 1 ? parts[0] : '' });
+        added++;
+      }
+      if (!st.root) st.root = (videos().find((v) => v.root) || {}).root || '';
+      if (added) { buildPlan(); paint(); }
+    }
+    async function linkFiles() {
+      try { const p = await App.pickVideoPaths(); if (!p.length) return; addLinked(p.map((x) => ({ kind: 'video', path: x.path, name: x.name, rel: x.name, size: 0 }))); await fillSizes(); }
+      catch (e) { App.toast(e.message, { type: 'error' }); }
+    }
+    async function linkFolder() {
+      try {
+        const dirp = await App.pickFolderPath(); if (!dirp) return;
+        const r = await fetch('/api/scan-folder', { method: 'POST', body: JSON.stringify({ path: dirp }) }); const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'Could not read that folder');
+        if (!j.files.some((f) => f.kind === 'video')) return App.toast('No videos found in that folder.', { type: 'error' });
+        addLinked(j.files);
+        if (j.truncated) App.toast('Very large folder: only the first 3000 files were read.');
+      } catch (e) { App.toast(e.message, { type: 'error' }); }
+    }
+    async function fillSizes() { // sizes for individually picked files
+      const need = st.provided.filter((e) => e.linkPath && !e.file.size);
+      if (!need.length) return;
+      try { const r = await (await fetch('/api/link-check', { method: 'POST', body: JSON.stringify({ paths: need.map((e) => e.linkPath) }) })).json(); need.forEach((e) => { const x = r.results[e.linkPath]; if (x) e.file.size = x.size; }); paint(); } catch {}
+    }
+
     function firstLine(t) { const l = (t || '').split('\n').map((x) => x.trim()).find(Boolean) || ''; return l.length <= 60 ? l.replace(/^#+\s*/, '') : ''; }
     function snippet(t) { return (t || '').replace(/\s+/g, ' ').trim().slice(0, 70); }
 
@@ -179,7 +212,7 @@
       return h('div', { class: 'dz' + (compact ? ' compact' : '') },
         h('span', { class: 'dz-ico' }, ic('upload')),
         h('div', { class: 'dz-t' }, h('strong', null, compact ? 'Add more files' : 'Drop videos and notes here'), !compact && h('span', { class: 'muted' }, 'Video files plus optional .txt notes. Folders work too — sub-folders become sections.')),
-        h('div', { class: 'dz-b' }, h('button', { class: 'btn sm', type: 'button', onclick: () => input.click() }, ic('video'), 'Choose files'), h('button', { class: 'btn sm', type: 'button', onclick: () => dir.click() }, ic('folder'), 'Choose folder'), input, dir));
+        h('div', { class: 'dz-b' }, h('button', { class: 'btn sm', type: 'button', onclick: () => input.click() }, ic('video'), 'Choose files'), h('button', { class: 'btn sm', type: 'button', onclick: () => dir.click() }, ic('folder'), 'Choose folder'), h('button', { class: 'btn sm', type: 'button', title: 'Keep the videos where they are on your PC. Nothing is copied, so you can compress or replace them later and they keep working.', onclick: linkFiles }, ic('link'), 'Link videos in place…'), h('button', { class: 'btn sm', type: 'button', title: 'Keep a whole folder where it is on your PC. Nothing is copied.', onclick: linkFolder }, ic('link'), 'Link a folder in place…'), input, dir));
     }
 
     function previewRow(r, i) {
@@ -308,7 +341,7 @@
         const l = App.newLesson(r.title.trim() || 'Untitled lesson');
         l.blocks = blocksFor(r.texts, r.title);
         cur.lessons.push(l);
-        if (r.video) jobs.push({ lesson: l, file: r.video.file, name: r.video.name });
+        if (r.video) jobs.push({ lesson: l, file: r.video.file, name: r.video.name, path: r.video.linkPath });
       }
       created.forEach((s) => { App.db.ui.expanded[s.id] = true; });
       App.save();
@@ -327,7 +360,7 @@
     const sum = h('div', { class: 'q-sum' });
     const list = h('div', { class: 'q-list' }, rows.map((r) => r.el));
     const overallBar = h('i');
-    const m = App.modal({ title: 'Uploading videos', subtitle: 'Keep this tab open until it finishes. You can keep browsing in the meantime.', locked: true, wide: true,
+    const m = App.modal({ title: jobs.some((j) => !j.path) ? 'Uploading videos' : 'Adding videos', subtitle: 'Keep this tab open until it finishes. You can keep browsing in the meantime.', locked: true, wide: true,
       body: h('div', null, h('div', { class: 'bar' }, overallBar), sum, list),
       actions: [{ label: 'Run in background', ghost: true, onClick: () => { bg = true; } }, { label: 'Stop', danger: true, onClick: () => { cancelled = true; rows.forEach((r) => r.j.lesson._up && r.j.lesson._up.abort && r.j.lesson._up.abort()); return false; } }] });
     const failed = [];
@@ -348,7 +381,7 @@
     (async () => {
       for (const r of rows) {
         if (cancelled) { r.status.textContent = 'Cancelled'; continue; }
-        try { await App.attachVideo(r.j.lesson, r.j.file); r.j.done = true; r.bar.style.width = '100%'; r.status.textContent = 'Done'; r.el.classList.add('ok'); doneN++; }
+        try { if (r.j.path) await App.linkVideo(r.j.lesson, { path: r.j.path, name: r.j.name }); else await App.attachVideo(r.j.lesson, r.j.file); r.j.done = true; r.bar.style.width = '100%'; r.status.textContent = 'Done'; r.el.classList.add('ok'); doneN++; }
         catch (e) { failed.push(r); r.status.textContent = e.message === 'Cancelled' ? 'Cancelled' : 'Failed'; r.el.classList.add('bad'); r.el.title = e.message; }
         update();
       }

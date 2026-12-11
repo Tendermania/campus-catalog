@@ -513,6 +513,15 @@
       document.addEventListener('campus:upload', on); App.onLeave(() => document.removeEventListener('campus:upload', on));
       return h('div', { class: 'stage up' }, h('div', { class: 'up-in' }, h('div', { class: 'spin lg' }), h('strong', null, 'Uploading “' + u.name + '”'), h('div', { class: 'bar' }, b), t, h('button', { class: 'btn sm', onclick: () => u.abort && u.abort() }, 'Cancel')));
     };
+    async function linkVideoFile(m) {
+      let picked;
+      try { picked = await App.pickVideoPaths(); } catch (e) { return App.toast(e.message, { type: 'error' }); }
+      if (!picked.length) return;
+      if (m) m.close();
+      try { await App.linkVideo(l, picked[0]); App.toast('Linked. The video plays from where it is on your PC.', { type: 'success' }); }
+      catch (e) { App.toast(e.message, { type: 'error' }); }
+      App.refresh();
+    }
     function pickVideo() {
       const input = h('input', { type: 'file', accept: 'video/*', hidden: true, onchange: async (e) => {
         const f = e.target.files[0]; if (!f) return;
@@ -525,18 +534,40 @@
       if (l._up) return upBox();
       if (!l.video) {
         if (!edit) return null;
-        const z = h('div', { class: 'stage drop', tabindex: '0', role: 'button', onclick: pickVideo, onkeydown: (e) => { if (e.key === 'Enter') pickVideo(); } }, h('div', { class: 'up-in' }, ic('upload'), h('strong', null, 'Add a video'), h('span', { class: 'muted' }, 'Click or drop a video file here. Leave empty for a text-only lesson.')));
+        const z = h('div', { class: 'stage drop', tabindex: '0', role: 'button', onclick: pickVideo, onkeydown: (e) => { if (e.key === 'Enter') pickVideo(); } }, h('div', { class: 'up-in' }, ic('upload'), h('strong', null, 'Add a video'), h('span', { class: 'muted' }, 'Click or drop a video file here. Leave empty for a text-only lesson.'), h('button', { class: 'btn sm', type: 'button', onclick: (e) => { e.stopPropagation(); linkVideoFile(); } }, ic('folder'), 'Link a file instead (no copy)')));
         z.addEventListener('dragover', (e) => { e.preventDefault(); z.classList.add('over'); });
         z.addEventListener('dragleave', () => z.classList.remove('over'));
         z.addEventListener('drop', (e) => { e.preventDefault(); z.classList.remove('over'); const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('video/') || /\.(mp4|m4v|mov|webm|mkv)$/i.test(x.name)); if (f) { App.attachVideo(l, f).catch((err) => App.toast(err.message, { type: 'error' })).finally(() => App.refresh()); App.refresh(); } });
         return z;
       }
-      vEl = h('video', { controls: true, preload: 'metadata', playsinline: true, poster: l.thumb ? App.mediaUrl(l.thumb) : undefined, src: App.mediaUrl(l.video.file) });
+      const linked = !!l.video.path;
+      vEl = h('video', { controls: true, preload: 'metadata', playsinline: true, poster: l.thumb ? App.mediaUrl(l.thumb) : undefined, src: linked ? undefined : App.mediaUrl(l.video.file) });
       const wrap = h('div', { class: 'stage' }, vEl);
+      if (linked) {
+        const missing = (why) => {
+          vEl.remove();
+          wrap.append(h('div', { class: 'v-err' }, ic('alert'), h('strong', null, 'Video file not found'),
+            h('span', null, why || 'It isn’t at the saved location any more:'), h('code', { class: 'v-path' }, l.video.path),
+            h('span', { class: 'muted' }, 'Put it back there (same folder and name) and reload, or point the lesson at the new location.'),
+            h('div', { class: 'row wrap', style: { justifyContent: 'center' } },
+              h('button', { class: 'btn sm primary', onclick: () => relocate() }, ic('video'), 'Locate file…'),
+              h('button', { class: 'btn sm', onclick: () => { App.go('#/settings'); } }, ic('folder'), 'Find in a folder (Settings)'))));
+        };
+        const relocate = async () => {
+          try { const p = await App.pickVideoPaths(); if (!p.length) return; await App.linkVideo(l, p[0]); App.toast('Video re-linked.', { type: 'success' }); App.refresh(); }
+          catch (e) { App.toast(e.message, { type: 'error' }); }
+        };
+        App.registerLink(l.video.path, true).then((info) => {
+          if (!info.exists) return missing();
+          // the file may have been replaced by a compressed copy: keep size and duration current
+          if (info.size !== l.video.size) { l.video.size = info.size; App.save(); }
+          vEl.src = App.linkUrl(info);
+        }).catch((e) => missing(e.message));
+      }
       const pr = (App.db.progress[l.id] = App.db.progress[l.id] || {});
       vEl.addEventListener('loadedmetadata', () => {
         vEl.playbackRate = App.db.settings.rate || 1;
-        if (!l.video.duration && vEl.duration) { l.video.duration = Math.round(vEl.duration); App.save(); }
+        if (vEl.duration && isFinite(vEl.duration) && (!l.video.duration || (linked && Math.abs(l.video.duration - vEl.duration) > 1))) { l.video.duration = Math.round(vEl.duration); App.save(); }
         if (pr.pos > 5 && pr.pos < vEl.duration - 10 && !App.ui.noResume) vEl.currentTime = pr.pos;
       });
       const rec = () => { if (vEl && vEl.currentTime > 0) { pr.pos = Math.floor(vEl.currentTime); pr.ts = Date.now(); App.save(); } };
@@ -621,15 +652,16 @@
       const paintVideo = () => {
         videoBox.replaceChildren();
         if (l.video) {
-          videoBox.append(h('div', { class: 'ep-info' }, ic('video'), h('div', null, h('strong', null, l.video.name || 'Video'), h('small', { class: 'muted' }, [App.fmtBytes(l.video.size), l.video.duration ? App.fmtDur(l.video.duration) : ''].filter(Boolean).join(' · ')))),
+          videoBox.append(h('div', { class: 'ep-info' }, ic('video'), h('div', null, h('strong', null, l.video.name || 'Video'), h('small', { class: 'muted' }, [l.video.path ? 'Linked' : 'Uploaded', App.fmtBytes(l.video.size), l.video.duration ? App.fmtDur(l.video.duration) : ''].filter(Boolean).join(' · ')), l.video.path && h('small', { class: 'muted v-path-s' }, l.video.path))),
             h('div', { class: 'row wrap' },
-              h('button', { class: 'btn sm', type: 'button', onclick: () => { m.close(); pickVideo(); } }, ic('refresh'), 'Replace video'),
+              h('button', { class: 'btn sm', type: 'button', onclick: () => { m.close(); pickVideo(); } }, ic('refresh'), 'Replace video (upload)'),
+              h('button', { class: 'btn sm', type: 'button', title: 'Play the file from where it already is on your PC, with no copy', onclick: () => linkVideoFile(m) }, ic('folder'), 'Link file…'),
               h('button', { class: 'btn sm', type: 'button', onclick: frameThumb }, ic('image'), 'Use current frame as thumbnail'),
               h('button', { class: 'btn sm', type: 'button', onclick: () => thumbInput.click() }, ic('upload'), 'Upload thumbnail'), thumbInput,
               h('button', { class: 'btn sm danger', type: 'button', onclick: async () => { if (await App.confirm('Remove the video from this lesson? The notes stay.', { danger: true, okLabel: 'Remove video' })) { l.video = null; if (!l.thumbCustom) l.thumb = null; delete (App.db.progress[l.id] || {}).pos; touch(); paintVideo(); } } }, ic('trash'), 'Remove video')));
         } else {
           videoBox.append(h('div', { class: 'ep-info' }, ic('file-text'), h('div', null, h('strong', null, 'Text-only lesson'), h('small', { class: 'muted' }, 'No video attached.'))),
-            h('button', { class: 'btn sm', type: 'button', onclick: () => { m.close(); pickVideo(); } }, ic('upload'), 'Add a video'));
+            h('div', { class: 'row wrap' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { m.close(); pickVideo(); } }, ic('upload'), 'Upload a video'), h('button', { class: 'btn sm', type: 'button', title: 'Play the file from where it already is on your PC, with no copy', onclick: () => linkVideoFile(m) }, ic('folder'), 'Link file…')));
         }
       };
       paintVideo();

@@ -137,6 +137,50 @@
       h('p', { class: 'muted' }, 'Everything lives in one data folder: ', h('code', null, 'db.json'), ' (courses, text, progress, settings) and ', h('code', null, 'media/'), ' (videos and images). Copy that folder to back up.'),
       locBox, storage, h('div', { class: 'row wrap' }, h('button', { class: 'btn', onclick: () => App.download(`campus-catalog-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(App.db, (k, v) => (k[0] === '_' ? undefined : v), 2)) }, ic('download'), 'Download backup (no videos)'), h('button', { class: 'btn', onclick: () => imp.click() }, ic('upload'), 'Restore from backup'), imp, cleanBtn));
 
-    return h('div', { class: 'page narrow' }, App.pageHead('Settings', 'Connect your AI and tweak how Campus Catalog looks and behaves.'), aiCard, lookCard, dataCard);
+
+    /* linked videos: check + repair */
+    const linkBox = h('div', { class: 'stack' });
+    async function checkLinks(quiet) {
+      const items = App.linkedVideos();
+      linkBox.replaceChildren();
+      if (!items.length) { linkBox.append(h('p', { class: 'muted' }, 'No linked videos yet. In a lesson, use “Link file…” (or “Link videos in place…” when importing) to play videos from where they already are on your PC, without copying them.')); return; }
+      let res = {};
+      try { res = (await (await fetch('/api/link-check', { method: 'POST', body: JSON.stringify({ paths: [...new Set(items.map((x) => x.l.video.path))] }) })).json()).results || {}; } catch {}
+      const bad = items.filter((x) => !(res[x.l.video.path] || {}).exists);
+      linkBox.append(h('p', null, h('strong', null, `${items.length} linked video${items.length === 1 ? '' : 's'}`), bad.length ? h('span', { class: 'warn-t' }, ` · ${bad.length} can’t be found`) : h('span', { class: 'muted' }, ' · all found')));
+      if (bad.length) {
+        linkBox.append(h('div', { class: 'q-list' }, bad.slice(0, 50).map((x) => h('div', { class: 'q-row bad' }, ic('alert'), h('div', { class: 'q-main' }, h('div', { class: 'q-name' }, x.l.title), h('small', { class: 'muted v-path-s' }, x.l.video.path))))),
+          h('div', { class: 'row wrap' }, h('button', { class: 'btn', onclick: findMissing }, ic('folder'), 'Find them in a folder…'), h('small', { class: 'muted' }, 'Pick the folder you moved or compressed them into. Files are matched by name.')));
+      }
+      // after a compression the size on disk differs: keep our record current
+      let changed = false;
+      for (const x of items) { const r = res[x.l.video.path]; if (r && r.exists && r.size !== x.l.video.size) { x.l.video.size = r.size; changed = true; } }
+      if (changed) App.save();
+    }
+    async function findMissing() {
+      try {
+        const dirp = await App.pickFolderPath(); if (!dirp) return;
+        const items = App.linkedVideos();
+        const names = [...new Set(items.map((x) => x.l.video.path.split(/[\\/]/).pop()))];
+        const r = await fetch('/api/find-files', { method: 'POST', body: JSON.stringify({ path: dirp, names }) }); const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'Could not search that folder');
+        let fixed = 0;
+        for (const x of items) {
+          const cur = (await App.registerLink(x.l.video.path, true)).exists;
+          if (cur) continue;
+          const hit = j.found[x.l.video.path.split(/[\\/]/).pop()];
+          if (hit) { x.l.video.path = hit; fixed++; }
+        }
+        App.save();
+        App.toast(fixed ? `Re-linked ${fixed} video${fixed === 1 ? '' : 's'}.` : 'None of the missing files were in that folder.', { type: fixed ? 'success' : 'error' });
+        checkLinks();
+      } catch (e) { App.toast(e.message, { type: 'error' }); }
+    }
+    checkLinks(true);
+    const linkCard = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Linked videos')),
+      h('p', { class: 'muted' }, 'Linked videos are not copied into Campus Catalog. They play straight from their location on your PC, so you can compress or replace the file and it keeps working as long as it stays at the same path and name. If you move them, use the button below.'),
+      linkBox, h('div', { class: 'row wrap' }, h('button', { class: 'btn', onclick: () => checkLinks() }, ic('refresh'), 'Check now')));
+
+    return h('div', { class: 'page narrow' }, App.pageHead('Settings', 'Connect your AI and tweak how Campus Catalog looks and behaves.'), aiCard, lookCard, dataCard, linkCard);
   };
 })();

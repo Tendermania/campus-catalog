@@ -113,6 +113,28 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+function streamFile(req, res, full, st, base) {
+  const range = req.headers.range;
+  let start = 0, end = st.size - 1, code = 200;
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (m && (m[1] || m[2])) {
+      if (m[1]) { start = parseInt(m[1], 10); if (m[2]) end = Math.min(parseInt(m[2], 10), st.size - 1); }
+      else { start = Math.max(0, st.size - parseInt(m[2], 10)); }
+      if (start > end || start >= st.size) return send(res, 416, '', { 'Content-Range': `bytes */${st.size}` });
+      code = 206;
+    }
+  }
+  const headers = { ...base, 'Content-Length': end - start + 1 };
+  if (code === 206) headers['Content-Range'] = `bytes ${start}-${end}/${st.size}`;
+  res.writeHead(code, headers);
+  if (req.method === 'HEAD') return res.end();
+  const stream = fs.createReadStream(full, { start, end });
+  stream.on('error', () => res.destroy());
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+}
+
 function serveMedia(req, res, file, url) {
   if (!MEDIA_RE.test(file)) return send(res, 404, 'Not found');
   const full = path.join(MEDIA, file);
@@ -126,26 +148,105 @@ function serveMedia(req, res, file, url) {
       const nice = String(url.searchParams.get('name') || file).replace(/[\u0000-\u001f"\\/:*?<>|]+/g, '_').slice(0, 150) || file;
       base['Content-Disposition'] = `attachment; filename="${nice.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(nice)}`;
     }
-    const range = req.headers.range;
-    let start = 0, end = st.size - 1, code = 200;
-    if (range) {
-      const m = /^bytes=(\d*)-(\d*)$/.exec(range);
-      if (m && (m[1] || m[2])) {
-        if (m[1]) { start = parseInt(m[1], 10); if (m[2]) end = Math.min(parseInt(m[2], 10), st.size - 1); }
-        else { start = Math.max(0, st.size - parseInt(m[2], 10)); }
-        if (start > end || start >= st.size) return send(res, 416, '', { 'Content-Range': `bytes */${st.size}` });
-        code = 206;
+    streamFile(req, res, full, st, base);
+  });
+}
+
+
+/* ---------- linked videos: played from where they already live on this PC ---------- */
+const LINK_EXT = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv']);
+const TEXT_EXT = new Set(['txt', 'md']);
+const LINKS = new Map(); // id -> absolute path (rebuilt by the app each time it opens a linked lesson)
+const linkId = (p) => crypto.createHash('sha1').update(process.platform === 'win32' ? p.toLowerCase() : p).digest('hex').slice(0, 16);
+
+function registerLink(p) {
+  p = String(p || '').trim();
+  if (!path.isAbsolute(p)) throw new Error('Choose the file with the file picker so its full location is known.');
+  p = path.normalize(p);
+  const ext = path.extname(p).slice(1).toLowerCase();
+  if (!LINK_EXT.has(ext)) throw new Error(ext ? `".${ext}" isn't a video type the app can play.` : 'That isn’t a video file.');
+  const id = linkId(p);
+  LINKS.set(id, p);
+  let st = null; try { st = fs.statSync(p); if (!st.isFile()) st = null; } catch {}
+  return { id, ext, name: path.basename(p), exists: !!st, size: st ? st.size : 0, mtime: st ? Math.round(st.mtimeMs) : 0 };
+}
+
+function serveLinked(req, res, id) {
+  const full = LINKS.get(id);
+  if (!full) return json(res, 404, { error: 'Unknown link' });
+  fs.stat(full, (err, st) => {
+    if (err || !st.isFile()) return json(res, 404, { error: 'missing', path: full });
+    const ext = path.extname(full).slice(1).toLowerCase();
+    // no long caching and an ETag from size+mtime: a compressed replacement at the same path loads fresh
+    const base = { 'Content-Type': MIME[ext] || 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache', 'ETag': `"${st.size}-${Math.round(st.mtimeMs)}"`, 'Last-Modified': st.mtime.toUTCString(), 'X-Content-Type-Options': 'nosniff' };
+    streamFile(req, res, full, st, base);
+  });
+}
+
+function pickFiles() {
+  if (process.env.CAMPUS_TEST_PICK) return Promise.resolve({ paths: JSON.parse(process.env.CAMPUS_TEST_PICK) });
+  return new Promise((resolve) => {
+    let cmd, args;
+    if (process.platform === 'win32') {
+      cmd = 'powershell.exe';
+      args = ['-NoProfile', '-STA', '-Command', "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.OpenFileDialog; $f.Multiselect = $true; $f.Title = 'Choose videos'; $f.Filter = 'Videos|*.mp4;*.m4v;*.mov;*.webm;*.mkv;*.ogv|All files|*.*'; if ($f.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; $f.FileNames -join \"`n\" }"];
+    } else if (process.platform === 'darwin') {
+      cmd = 'osascript'; args = ['-e', 'set fs to choose file with multiple selections allowed', '-e', 'set o to ""', '-e', 'repeat with f in fs', '-e', 'set o to o & POSIX path of f & linefeed', '-e', 'end repeat', '-e', 'o'];
+    } else { cmd = 'zenity'; args = ['--file-selection', '--multiple', '--separator=\n']; }
+    execFile(cmd, args, { timeout: 10 * 60 * 1000, maxBuffer: 8e6 }, (err, out) => {
+      if (err && err.code === 'ENOENT') return resolve({ unsupported: true });
+      const paths = String(out || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      resolve(paths.length ? { paths } : { cancelled: true });
+    });
+  });
+}
+
+// Recursively list videos and .txt/.md notes in a folder the user picked.
+function scanFolder(root) {
+  root = path.normalize(String(root || '').trim());
+  if (!path.isAbsolute(root) || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) throw new Error('That folder could not be opened.');
+  const out = []; let truncated = false;
+  (function walk(dir, depth) {
+    if (depth > 8) return;
+    let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    ents.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    for (const e of ents) {
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) { walk(full, depth + 1); continue; }
+      if (!e.isFile()) continue;
+      if (out.length >= 3000) { truncated = true; return; }
+      const ext = path.extname(e.name).slice(1).toLowerCase();
+      const rel = path.relative(path.dirname(root), full).split(path.sep).join('/');
+      if (LINK_EXT.has(ext)) { let size = 0; try { size = fs.statSync(full).size; } catch {} out.push({ kind: 'video', path: full, name: e.name, rel, size }); }
+      else if (TEXT_EXT.has(ext)) {
+        let size = 0, content = ''; try { size = fs.statSync(full).size; if (size <= 300 * 1024) content = fs.readFileSync(full, 'utf8'); } catch {}
+        out.push({ kind: 'text', path: full, name: e.name, rel, size, content });
       }
     }
-    const headers = { ...base, 'Content-Length': end - start + 1 };
-    if (code === 206) headers['Content-Range'] = `bytes ${start}-${end}/${st.size}`;
-    res.writeHead(code, headers);
-    if (req.method === 'HEAD') return res.end();
-    const stream = fs.createReadStream(full, { start, end });
-    stream.on('error', () => res.destroy());
-    res.on('close', () => stream.destroy());
-    stream.pipe(res);
-  });
+  })(root, 0);
+  return { root: path.basename(root), files: out, truncated };
+}
+
+// Look for files with these names anywhere inside a folder (to repair links after moving things).
+function findByName(root, names) {
+  root = path.normalize(String(root || '').trim());
+  if (!path.isAbsolute(root) || !fs.existsSync(root)) throw new Error('That folder could not be opened.');
+  const want = new Map(names.map((n) => [String(n).toLowerCase(), n]));
+  const found = {}; let seen = 0;
+  (function walk(dir, depth) {
+    if (depth > 10 || seen > 60000) return;
+    let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      if (e.name.startsWith('.') ) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) { walk(full, depth + 1); continue; }
+      seen++;
+      const k = e.name.toLowerCase();
+      if (want.has(k) && !found[want.get(k)]) found[want.get(k)] = full;
+    }
+  })(root, 0);
+  return { found };
 }
 
 /* ---------- database ---------- */
@@ -277,6 +378,7 @@ async function aiChat(req, res) {
 
 /* ---------- data folder location ---------- */
 function browseFolder() {
+  if (process.env.CAMPUS_TEST_FOLDER) return Promise.resolve({ path: process.env.CAMPUS_TEST_FOLDER });
   return new Promise((resolve) => {
     let cmd, args;
     if (process.platform === 'win32') {
@@ -349,6 +451,26 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/data-location' && req.method === 'GET') return json(res, 200, { dir: DATA, defaultDir: defaultData(), custom: !!readConfig().dataDir });
     if (p === '/api/data-location' && req.method === 'POST') return changeDataLocation(req, res).catch((e) => json(res, 500, { error: e.message }));
     if (p === '/api/browse-folder' && req.method === 'POST') return json(res, 200, await browseFolder());
+    if (p === '/api/pick-files' && req.method === 'POST') return json(res, 200, await pickFiles());
+    if (p === '/api/link' && req.method === 'POST') {
+      const b = JSON.parse((await readBody(req, 1e6)).toString() || '{}');
+      try { return json(res, 200, registerLink(b.path)); } catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/link-check' && req.method === 'POST') {
+      const b = JSON.parse((await readBody(req, 5e6)).toString() || '{}');
+      const out = {};
+      for (const q of (Array.isArray(b.paths) ? b.paths : []).slice(0, 5000)) { try { out[q] = registerLink(q); } catch (e) { out[q] = { exists: false, error: e.message }; } }
+      return json(res, 200, { results: out });
+    }
+    if (p === '/api/scan-folder' && req.method === 'POST') {
+      const b = JSON.parse((await readBody(req, 1e6)).toString() || '{}');
+      try { return json(res, 200, scanFolder(b.path)); } catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/find-files' && req.method === 'POST') {
+      const b = JSON.parse((await readBody(req, 5e6)).toString() || '{}');
+      try { return json(res, 200, findByName(b.path, Array.isArray(b.names) ? b.names : [])); } catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (p.startsWith('/linked/') && (req.method === 'GET' || req.method === 'HEAD')) return serveLinked(req, res, p.slice(8));
     if (p === '/api/upload' && req.method === 'POST') return handleUpload(req, res, url);
     if (p === '/api/storage' && req.method === 'GET') { const s = storageInfo(); return json(res, 200, { total: s.total, count: s.count, unusedBytes: s.unusedBytes, unusedCount: s.unused.length }); }
     if (p === '/api/cleanup' && req.method === 'POST') {

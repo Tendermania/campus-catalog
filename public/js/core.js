@@ -235,11 +235,12 @@
 
   // Reads duration + grabs a thumbnail frame, all in the browser.
   App.probeVideo = (file) => new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
+    const isUrl = typeof file === 'string';
+    const url = isUrl ? file : URL.createObjectURL(file);
     const v = document.createElement('video');
     v.preload = 'metadata'; v.muted = true; v.playsInline = true; v.src = url;
     let done = false;
-    const fin = (r) => { if (done) return; done = true; clearTimeout(t); v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); resolve(r); };
+    const fin = (r) => { if (done) return; done = true; clearTimeout(t); v.removeAttribute('src'); v.load(); if (!isUrl) URL.revokeObjectURL(url); resolve(r); };
     const t = setTimeout(() => fin({ duration: v.duration || 0, thumb: null }), 20000);
     v.onerror = () => fin({ duration: 0, thumb: null, error: true });
     v.onloadedmetadata = () => { const d = v.duration || 0; v.currentTime = d > 2 ? Math.min(Math.max(d * 0.1, 1), d / 2) : 0; };
@@ -272,6 +273,46 @@
       App.save();
       return { ok: true, noPreview: meta.error };
     } finally { delete lesson._up; emit(); }
+  };
+
+
+  /* ---------- linked videos (played from where they already are on this PC) ---------- */
+  const linkCache = new Map(); // path -> {id, exists, size, mtime, ...}
+  App.registerLink = async (p, fresh) => {
+    if (!fresh && linkCache.has(p)) return linkCache.get(p);
+    const r = await fetch('/api/link', { method: 'POST', body: JSON.stringify({ path: p }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Could not link that file');
+    linkCache.set(p, j); return j;
+  };
+  App.linkUrl = (info) => `/linked/${info.id}?v=${info.size}-${info.mtime}`;
+  // Ask the OS for video files. Returns [{path,name}] ([] if cancelled). Throws if this machine can't show a picker.
+  App.pickVideoPaths = async () => {
+    const r = await (await fetch('/api/pick-files', { method: 'POST', body: '{}' })).json();
+    if (r.unsupported) throw new Error('This computer can’t open a file picker from here. Use “Upload” instead.');
+    return (r.paths || []).map((p) => ({ path: p, name: p.split(/[\\/]/).pop() }));
+  };
+  App.pickFolderPath = async () => {
+    const r = await (await fetch('/api/browse-folder', { method: 'POST', body: '{}' })).json();
+    if (r.unsupported) throw new Error('This computer can’t open a folder picker from here.');
+    return r.path || null;
+  };
+  App.linkVideo = async (lesson, item) => {
+    const info = await App.registerLink(item.path, true);
+    if (!info.exists) throw new Error('That file could not be found.');
+    const meta = await App.probeVideo(App.linkUrl(info));
+    lesson.video = { path: item.path, linked: true, name: item.name || info.name, size: info.size, duration: Math.round(meta.duration || 0) };
+    if (meta.thumb && !lesson.thumbCustom) {
+      try { const t = await App.upload(meta.thumb, { name: 'thumb.jpg' }); lesson.thumb = t.file; } catch {}
+    }
+    App.save();
+    return { ok: true, noPreview: meta.error };
+  };
+  // every linked video in the library, with its lesson and course
+  App.linkedVideos = () => {
+    const out = [];
+    for (const c of App.db.courses) for (const s of c.sections) for (const l of s.lessons) if (l.video && l.video.path) out.push({ c, s, l });
+    return out;
   };
 
   /* ---------- modal / confirm / prompt ---------- */

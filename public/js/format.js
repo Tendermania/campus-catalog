@@ -23,7 +23,7 @@
     const out = [];
     let para = [], list = null, quote = [];
     const fP = () => { if (para.length) { out.push('<p>' + para.map(inline).join('<br>') + '</p>'); para = []; } };
-    const fL = () => { if (list) { out.push(`<${list.t}>` + list.items.map((i) => `<li>${inline(i)}</li>`).join('') + `</${list.t}>`); list = null; } };
+    const fL = () => { if (list) { out.push(`<${list.t}>` + list.items.map((i) => `<li${i.lv ? ` class="sub" style="margin-left:${i.lv * 1.5}em"` : ''}>${inline(i.s)}</li>`).join('') + `</${list.t}>`); list = null; } };
     const fQ = () => { if (quote.length) { out.push('<blockquote>' + quote.map(inline).join('<br>') + '</blockquote>'); quote = []; } };
     const flush = () => { fP(); fL(); fQ(); };
     for (const raw of String(src || '').replace(/\r/g, '').split('\n')) {
@@ -32,8 +32,8 @@
       if (!line.trim()) { flush(); continue; }
       if ((m = /^(#{1,3})\s+(.*)$/.exec(line))) { flush(); const lv = m[1].length + 1; out.push(`<h${lv}>${inline(m[2])}</h${lv}>`); }
       else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flush(); out.push('<hr>'); }
-      else if ((m = /^\s*[-*•]\s+(.*)$/.exec(line))) { fP(); fQ(); if (!list || list.t !== 'ul') { fL(); list = { t: 'ul', items: [] }; } list.items.push(m[1]); }
-      else if ((m = /^\s*\d+[.)]\s+(.*)$/.exec(line))) { fP(); fQ(); if (!list || list.t !== 'ol') { fL(); list = { t: 'ol', items: [] }; } list.items.push(m[1]); }
+      else if ((m = /^(\s*)[-*•]\s+(.*)$/.exec(line))) { fP(); fQ(); if (!list || list.t !== 'ul') { fL(); list = { t: 'ul', items: [] }; } list.items.push({ s: m[2], lv: Math.min(3, Math.floor(m[1].replace(/\t/g, '  ').length / 2)) }); }
+      else if ((m = /^(\s*)\d+[.)]\s+(.*)$/.exec(line))) { fP(); fQ(); if (!list || list.t !== 'ol') { fL(); list = { t: 'ol', items: [] }; } list.items.push({ s: m[2], lv: Math.min(3, Math.floor(m[1].replace(/\t/g, '  ').length / 2)) }); }
       else if ((m = /^>\s?(.*)$/.exec(line))) { fP(); fL(); quote.push(m[1]); }
       else { fL(); fQ(); para.push(line); }
     }
