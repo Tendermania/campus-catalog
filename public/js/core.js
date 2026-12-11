@@ -31,7 +31,7 @@
   App.$$ = (s, r = document) => [...r.querySelectorAll(s)];
 
   const ICONS = {
-    play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+    play: '<polygon points="7.4 3.4 21 12 7.4 20.6 7.4 3.4"/>',
     check: '<path d="M20 6 9 17l-5-5"/>',
     'check-circle': '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
     circle: '<circle cx="12" cy="12" r="10"/>',
@@ -48,6 +48,8 @@
     sliders: '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/>',
     sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
     upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+    arrows: '<path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/>',
+    type: '<polyline points="4 7 4 4 20 4 20 7"/><line x1="9" x2="15" y1="20" y2="20"/><line x1="12" x2="12" y1="4" y2="20"/>',
     paperclip: '<path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
     grip: '<circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/>',
@@ -92,6 +94,17 @@
   App.mediaUrl = (f) => '/media/' + f;
   App.download = (name, text, type = 'application/json') => { const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name }); document.body.append(a); a.click(); a.remove(); };
   App.autosize = (ta) => { const fit = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 2 + 'px'; }; ta.addEventListener('input', fit); requestAnimationFrame(fit); return fit; };
+
+  // Swap an element's contents for a text field. Enter/blur saves, Esc cancels.
+  App.inlineRename = (host, value, onSave) => {
+    const input = h('input', { class: 'rn-input', value, 'aria-label': 'Rename', maxlength: 200 });
+    const kids = [...host.childNodes]; let done = false;
+    const finish = (save) => { if (done) return; done = true; const v = input.value.trim(); if (save && v && v !== value) onSave(v); else host.replaceChildren(...kids); };
+    input.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); finish(false); } });
+    input.addEventListener('blur', () => finish(true));
+    for (const ev of ['click', 'mousedown', 'dblclick']) input.addEventListener(ev, (e) => e.stopPropagation());
+    host.replaceChildren(input); input.focus(); input.select();
+  };
 
   /* ---------- state ---------- */
   const DEFAULT_SYSTEM = "You are a thoughtful, honest coach reviewing a student's homework for an online course. Judge the answer against the assignment instructions and any grading notes. Reply in markdown with: **What's working**, **What's missing or weak**, **Specific improvements** (concrete rewrites or next steps), and a **Score out of 10** with one sentence of justification. Be direct and encouraging, never vague, and don't pad.";

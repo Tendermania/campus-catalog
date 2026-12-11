@@ -49,7 +49,7 @@ const MIME = {
   json: 'application/json; charset=utf-8', svg: 'image/svg+xml', ico: 'image/x-icon',
   mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', ogv: 'video/ogg',
   mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg',
-  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif',
+  otf: 'font/otf', woff2: 'font/woff2', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif',
 };
 const UPLOADABLE = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv', 'mp3', 'm4a', 'wav', 'ogg', 'jpg', 'jpeg', 'png', 'webp', 'gif', 'avif']);
 const MEDIA_RE = /^[a-f0-9]{16}\.[a-z0-9]{1,8}$/;
@@ -99,7 +99,7 @@ function serveStatic(req, res, pathname) {
     let buf;
     try { buf = Buffer.from(sea.getAsset('public' + rel)); } catch { return send(res, 404, 'Not found'); }
     const ext = path.extname(rel).slice(1).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'Content-Length': buf.length });
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': ext === 'otf' ? 'public, max-age=31536000, immutable' : 'no-cache', 'Content-Length': buf.length });
     return req.method === 'HEAD' ? res.end() : res.end(buf);
   }
   const full = path.normalize(path.join(PUB, rel));
@@ -107,7 +107,7 @@ function serveStatic(req, res, pathname) {
   fs.stat(full, (err, st) => {
     if (err || !st.isFile()) return send(res, 404, 'Not found');
     const ext = path.extname(full).slice(1).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'Content-Length': st.size });
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': ext === 'otf' ? 'public, max-age=31536000, immutable' : 'no-cache', 'Content-Length': st.size });
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(full).pipe(res);
   });

@@ -93,16 +93,116 @@
     c.sections.splice(ri + (pos === 'after' ? 1 : 0), 0, s);
     App.save(); App.refresh();
   }
+  const rnBtn = (label, run) => h('button', { class: 'icon-btn sm rn-btn', type: 'button', title: label, 'aria-label': label, onclick: (e) => { e.preventDefault(); e.stopPropagation(); run(); } }, ic('pencil'));
+
+  async function insertSection(c, index, { splitFrom = null } = {}) {
+    const L = App.layoutOf(c);
+    const t = await App.prompt('New ' + L.section.toLowerCase(), { placeholder: 'e.g. Week 2 – Foundations' });
+    if (!t) return;
+    const sec = App.newSection(t);
+    if (splitFrom) { // lessons from this one to the end of its section move into the new section
+      const { s, i } = splitFrom; sec.lessons = s.lessons.splice(i); index = c.sections.indexOf(s) + 1;
+    }
+    c.sections.splice(Math.max(0, Math.min(index, c.sections.length)), 0, sec);
+    App.db.ui.expanded[sec.id] = true; App.save(); App.refresh();
+    App.toast(`Added “${t}”.`, { type: 'success' });
+  }
+
+  // Move any lessons to any section, at a position you choose.
+  App.openMove = (c, preIds = []) => {
+    const pick = new Set(preIds);
+    const st = { to: '', pos: 'end', name: '' };
+    st.to = (c.sections.find((s) => s.lessons.some((l) => pick.has(l.id))) || c.sections[0] || {}).id || '__new';
+    const L = App.layoutOf(c);
+    const listEl = h('div', { class: 'mv-list', role: 'group', 'aria-label': 'Lessons to move' });
+    const destEl = h('div', { class: 'mv-dest' });
+    let modal;
+    const count = () => pick.size;
+    const paintList = () => {
+      listEl.replaceChildren();
+      c.sections.forEach((s) => {
+        const all = s.lessons.length && s.lessons.every((l) => pick.has(l.id));
+        const some = s.lessons.some((l) => pick.has(l.id));
+        const head = h('label', { class: 'mv-sec' }, h('input', { type: 'checkbox', checked: all || undefined, onchange: (e) => { s.lessons.forEach((l) => e.target.checked ? pick.add(l.id) : pick.delete(l.id)); paintList(); paintDest(); } }), h('strong', null, s.title), h('small', { class: 'muted' }, App.plural(s.lessons.length, 'lesson')));
+        head.querySelector('input').indeterminate = !all && some;
+        listEl.append(head);
+        s.lessons.forEach((l) => listEl.append(h('label', { class: 'mv-les' + (pick.has(l.id) ? ' on' : '') }, h('input', { type: 'checkbox', checked: pick.has(l.id) || undefined, onchange: (e) => { e.target.checked ? pick.add(l.id) : pick.delete(l.id); paintList(); paintDest(); } }), ic(l.video ? 'video' : 'file-text'), h('span', { class: 'mv-t' }, l.title || 'Untitled'), l.video && l.video.duration ? h('small', { class: 'muted' }, App.fmtDur(l.video.duration)) : null)));
+      });
+      if (!c.sections.length) listEl.append(h('p', { class: 'muted pad' }, 'No lessons yet.'));
+    };
+    const paintDest = () => {
+      destEl.replaceChildren();
+      const sel = h('select', { class: 'input', 'aria-label': 'Destination', onchange: (e) => { st.to = e.target.value; st.pos = 'end'; paintDest(); } },
+        ...c.sections.map((s) => h('option', { value: s.id, selected: s.id === st.to || undefined }, s.title)),
+        h('option', { value: '__new', selected: st.to === '__new' || undefined }, '＋ New ' + L.section.toLowerCase() + '…'));
+      destEl.append(h('label', { class: 'field' }, h('span', null, 'Move to'), sel));
+      if (st.to === '__new') {
+        destEl.append(h('label', { class: 'field' }, h('span', null, 'New ' + L.section.toLowerCase() + ' name'), h('input', { class: 'input', placeholder: 'e.g. Week 2 – Foundations', value: st.name, oninput: (e) => { st.name = e.target.value; } })));
+      } else {
+        const dest = c.sections.find((s) => s.id === st.to);
+        const others = dest ? dest.lessons.filter((l) => !pick.has(l.id)) : [];
+        if (!others.some((l) => 'after:' + l.id === st.pos) && st.pos.startsWith('after:')) st.pos = 'end';
+        destEl.append(h('label', { class: 'field' }, h('span', null, 'Position'),
+          h('select', { class: 'input', 'aria-label': 'Position', onchange: (e) => { st.pos = e.target.value; } },
+            h('option', { value: 'end', selected: st.pos === 'end' || undefined }, 'At the end'),
+            h('option', { value: 'start', selected: st.pos === 'start' || undefined }, 'At the start'),
+            ...others.map((l) => h('option', { value: 'after:' + l.id, selected: st.pos === 'after:' + l.id || undefined }, 'After: ' + (l.title || 'Untitled'))))));
+      }
+      modal && (modal.hint.textContent = count() ? `${App.plural(count(), 'lesson')} selected` : 'Tick the lessons you want to move.');
+    };
+    paintList(); paintDest();
+    modal = App.modal({ title: 'Move lessons', subtitle: 'Tick one or more lessons, then choose where they go.', wide: true, className: 'mv-modal',
+      body: h('div', { class: 'mv' }, listEl, destEl),
+      actions: [{ label: 'Cancel', ghost: true }, { label: 'Move', primary: true, icon: 'arrows', onClick: () => {
+        if (!count()) { App.toast('Tick at least one lesson to move.', { type: 'error' }); return false; }
+        if (st.to === '__new' && !st.name.trim()) { App.toast('Give the new ' + L.section.toLowerCase() + ' a name.', { type: 'error' }); return false; }
+        // pull the chosen lessons out (keeping course order)
+        const moving = [];
+        c.sections.forEach((s) => { s.lessons = s.lessons.filter((l) => { if (pick.has(l.id)) { moving.push(l); return false; } return true; }); });
+        let dest;
+        if (st.to === '__new') { dest = App.newSection(st.name.trim()); c.sections.push(dest); } else dest = c.sections.find((s) => s.id === st.to);
+        let at = dest.lessons.length;
+        if (st.pos === 'start') at = 0;
+        else if (st.pos.startsWith('after:')) { const ri = dest.lessons.findIndex((l) => l.id === st.pos.slice(6)); if (ri >= 0) at = ri + 1; }
+        dest.lessons.splice(at, 0, ...moving);
+        App.db.ui.expanded[dest.id] = true; App.save(); App.refresh();
+        App.toast(`Moved ${App.plural(moving.length, 'lesson')} to “${dest.title}”.`, { type: 'success' });
+      } }] });
+    modal.hint.textContent = count() ? `${App.plural(count(), 'lesson')} selected` : 'Tick the lessons you want to move.';
+  };
+
+  function openMoveSection(c, sec) {
+    const L = App.layoutOf(c);
+    const others = c.sections.filter((x) => x !== sec);
+    let pos = 'start';
+    const cur = c.sections.indexOf(sec);
+    pos = cur > 0 ? 'after:' + c.sections[cur - 1].id : 'start';
+    const sel = h('select', { class: 'input', 'aria-label': 'Position', onchange: (e) => { pos = e.target.value; } },
+      h('option', { value: 'start', selected: pos === 'start' || undefined }, 'At the very top'),
+      ...others.map((x) => h('option', { value: 'after:' + x.id, selected: pos === 'after:' + x.id || undefined }, 'After: ' + x.title)));
+    App.modal({ title: `Move “${sec.title}”`, subtitle: `Choose where this ${L.section.toLowerCase()} should sit.`, body: h('label', { class: 'field' }, h('span', null, 'Position'), sel),
+      actions: [{ label: 'Cancel', ghost: true }, { label: 'Move', primary: true, onClick: () => {
+        c.sections.splice(c.sections.indexOf(sec), 1);
+        let at = 0; if (pos.startsWith('after:')) at = c.sections.findIndex((x) => x.id === pos.slice(6)) + 1;
+        c.sections.splice(at, 0, sec); App.save(); App.refresh();
+      } }] });
+  }
+
   function addLesson(c, s) {
     const l = App.newLesson('New lesson'); s.lessons.push(l); App.db.ui.expanded[s.id] = true; App.save();
+    App.ui.pendingEdit = l.id;
     App.go(`#/c/${c.id}/l/${l.id}`);
   }
+  async function renameLesson(c, l) { const t = await App.prompt('Rename lesson', { value: l.title }); if (t) { l.title = t; App.save(); App.refresh(); } }
   function lessonMenu(anchor, c, s, l) {
     const i = s.lessons.indexOf(l);
     App.menu(anchor, [
-      { label: 'Edit lesson', icon: 'pencil', onClick: () => App.go(`#/c/${c.id}/l/${l.id}`) },
+      { label: 'Edit lesson', icon: 'pencil', onClick: () => { App.ui.pendingEdit = l.id; App.go(`#/c/${c.id}/l/${l.id}`); } },
+      { label: 'Rename', icon: 'type', onClick: () => renameLesson(c, l) },
+      { label: 'Move to…', icon: 'arrows', onClick: () => App.openMove(c, [l.id]) },
       { label: 'Move earlier', icon: 'arrow-up', onClick: () => { if (i > 0) { App.moveItem(s.lessons, i, i - 1); App.save(); App.refresh(); } } },
       { label: 'Move later', icon: 'arrow-down', onClick: () => { if (i < s.lessons.length - 1) { App.moveItem(s.lessons, i, i + 1); App.save(); App.refresh(); } } },
+      { label: 'Start a new ' + App.layoutOf(c).section.toLowerCase() + ' from here', icon: 'scissors', onClick: () => insertSection(c, 0, { splitFrom: { s, i } }) },
       '-',
       { label: 'Delete lesson', icon: 'trash', danger: true, onClick: async () => { if (await App.confirm(`Delete “${l.title}”?`, { danger: true, okLabel: 'Delete' })) { s.lessons.splice(i, 1); App.removeLessonData(l); App.save(); App.refresh(); } } },
     ]);
@@ -110,14 +210,18 @@
   function sectionMenu(anchor, c, s) {
     const i = c.sections.indexOf(s);
     App.menu(anchor, [
-      { label: 'Rename section', icon: 'pencil', onClick: async () => { const t = await App.prompt('Rename section', { value: s.title }); if (t) { s.title = t; App.save(); App.refresh(); } } },
+      { label: 'Rename ' + App.layoutOf(c).section.toLowerCase(), icon: 'pencil', onClick: async () => { const t = await App.prompt('Rename section', { value: s.title }); if (t) { s.title = t; App.save(); App.refresh(); } } },
       { label: 'Add lesson', icon: 'plus', onClick: () => addLesson(c, s) },
       { label: 'Import videos here', icon: 'upload', onClick: () => App.openImport({ courseId: c.id, sectionId: s.id }) },
       '-',
+      { label: 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' above', icon: 'plus', onClick: () => insertSection(c, i) },
+      { label: 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' below', icon: 'plus', onClick: () => insertSection(c, i + 1) },
+      '-',
+      { label: 'Move to…', icon: 'arrows', onClick: () => openMoveSection(c, s) },
       { label: 'Move up', icon: 'arrow-up', onClick: () => { if (i > 0) { App.moveItem(c.sections, i, i - 1); App.save(); App.refresh(); } } },
       { label: 'Move down', icon: 'arrow-down', onClick: () => { if (i < c.sections.length - 1) { App.moveItem(c.sections, i, i + 1); App.save(); App.refresh(); } } },
       '-',
-      { label: 'Delete section', icon: 'trash', danger: true, onClick: async () => { if (await App.confirm(`Delete “${s.title}” and its ${App.plural(s.lessons.length, 'lesson')}?`, { danger: true, okLabel: 'Delete section' })) { s.lessons.forEach(App.removeLessonData); c.sections.splice(i, 1); App.save(); App.refresh(); } } },
+      { label: 'Delete ' + App.layoutOf(c).section.toLowerCase(), icon: 'trash', danger: true, onClick: async () => { if (await App.confirm(`Delete “${s.title}” and its ${App.plural(s.lessons.length, 'lesson')}?`, { danger: true, okLabel: 'Delete section' })) { s.lessons.forEach(App.removeLessonData); c.sections.splice(i, 1); App.save(); App.refresh(); } } },
     ]);
   }
 
@@ -135,7 +239,7 @@
     const thumb = key === 'som' ? h('span', { class: 'lr-thumb', style: l.thumb ? null : { background: App.coverBg(c, idx * 14) } }, l.thumb ? h('img', { src: App.mediaUrl(l.thumb), alt: '', loading: 'lazy', draggable: 'false' }) : ic(l.video ? 'play' : 'file-text')) : null;
     const row = h('a', { class: 'lrow' + (done ? ' done' : ''), href: `#/c/${c.id}/l/${l.id}`, 'data-id': l.id, draggable: App.ui.edit ? undefined : 'false' },
       key === 'skool' ? chk(l) : null, h('span', { class: 'lr-n' }, String(n)), thumb,
-      h('span', { class: 'lr-main' }, h('span', { class: 'lr-t' }, l.title || 'Untitled'), h('small', { class: 'lr-m' }, ic(l.video ? 'video' : 'file-text'), meta)),
+      h('span', { class: 'lr-main' }, (() => { const t = h('span', { class: 'lr-t' }, l.title || 'Untitled'); return h('span', { class: 'lr-tr' }, t, rnBtn('Rename lesson', () => App.inlineRename(t, l.title, (v) => { l.title = v; App.save(); App.refresh(); }))); })(), h('small', { class: 'lr-m' }, ic(l.video ? 'video' : 'file-text'), meta)),
       key === 'som' ? chk(l) : null);
     if (App.ui.edit) {
       const more = h('button', { class: 'icon-btn sm lr-more', 'aria-label': 'Lesson options', onclick: (e) => { e.preventDefault(); e.stopPropagation(); lessonMenu(more, c, s, l); } }, ic('more'));
@@ -158,7 +262,7 @@
       l._up ? h('span', { class: 'lup' }, h('span', { class: 'spin' }), Math.round(l._up.pct * 100) + '%') : null);
     const status = done ? h('span', { class: 'lstat ok' }, ic('check-circle'), 'Complete') : pct ? h('span', { class: 'lstat' }, ic('clock'), `${pct}% watched`) : null;
     thumb.append(chk(l, 'on-thumb'));
-    const card = h('a', { class: 'lcard' + (done ? ' done' : ''), href: `#/c/${c.id}/l/${l.id}`, 'data-id': l.id, draggable: App.ui.edit ? undefined : 'false' }, thumb, h('div', { class: 'lmeta' }, status, h('div', { class: 'ltitle' }, l.title || 'Untitled')));
+    const card = h('a', { class: 'lcard' + (done ? ' done' : ''), href: `#/c/${c.id}/l/${l.id}`, 'data-id': l.id, draggable: App.ui.edit ? undefined : 'false' }, thumb, h('div', { class: 'lmeta' }, status, (() => { const t = h('span', { class: 'lt-text' }, l.title || 'Untitled'); const w = h('div', { class: 'ltitle' }, t, rnBtn('Rename lesson', () => App.inlineRename(t, l.title, (v) => { l.title = v; App.save(); App.refresh(); }))); return w; })()));
     if (App.ui.edit) {
       const more = h('button', { class: 'icon-btn card-edit', 'aria-label': 'Lesson options', onclick: (e) => { e.preventDefault(); e.stopPropagation(); lessonMenu(more, c, s, l); } }, ic('more'));
       card.append(more);
@@ -177,10 +281,10 @@
     const grid = list ? h('div', { class: 'llist' }, s.lessons.map((l, i) => lessonRow(c, s, l, si * 5 + i, i + 1, key))) : h('div', { class: 'lgrid' }, s.lessons.map((l, i) => lessonCard(c, s, l, si * 5 + i)));
     if (App.ui.edit) grid.append(list ? h('button', { class: 'lrow add', onclick: () => addLesson(c, s) }, ic('plus'), 'Add lesson') : h('button', { class: 'lcard add', onclick: () => addLesson(c, s) }, h('div', { class: 'lthumb add' }, ic('plus')), h('div', { class: 'lmeta' }, h('div', { class: 'ltitle muted' }, 'Add lesson'))));
     const head = h('div', { class: 'sec-h', role: 'button', tabindex: '0', 'aria-expanded': String(open), 'data-id': s.id,
-      onclick: (e) => { if (e.target.closest('.sec-tools')) return; toggle(); }, onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === head) { e.preventDefault(); toggle(); } } },
+      onclick: (e) => { if (e.target.closest('.sec-tools, .rn-btn, .rn-input')) return; toggle(); }, onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === head) { e.preventDefault(); toggle(); } } },
       App.ui.edit ? h('span', { class: 'grip', title: 'Drag to reorder' }, ic('grip')) : null,
       key === 'som' ? h('span', { class: 'sec-num' }, String(si + 1).padStart(2, '0')) : null,
-      h('div', { class: 'sec-t' }, h('strong', null, s.title), h('span', { class: 'muted' }, [App.plural(s.lessons.length, 'lesson'), App.fmtTotal(dur)].filter(Boolean).join(' · '))),
+      h('div', { class: 'sec-t' }, (() => { const t = h('strong', null, s.title); return h('span', { class: 'sec-name' }, t, rnBtn('Rename ' + L.section.toLowerCase(), () => App.inlineRename(t, s.title, (v) => { s.title = v; App.save(); App.refresh(); }))); })(), h('span', { class: 'muted' }, [App.plural(s.lessons.length, 'lesson'), App.fmtTotal(dur)].filter(Boolean).join(' · '))),
       h('div', { class: 'sec-r' }, s.lessons.length ? h('span', { class: 'sec-done' + (done === s.lessons.length ? ' all' : '') }, done === s.lessons.length ? ic('check-circle') : null, `${done}/${s.lessons.length}`) : null,
         App.ui.edit ? h('span', { class: 'sec-tools' }, h('button', { class: 'icon-btn sm', title: 'Add lesson', 'aria-label': 'Add lesson', onclick: () => addLesson(c, s) }, ic('plus')), (() => { const b = h('button', { class: 'icon-btn sm', title: 'Section options', 'aria-label': 'Section options', onclick: () => sectionMenu(b, c, s) }, ic('more')); return b; })()) : null,
         h('span', { class: 'chev' }, ic('chevron-down'))));
@@ -219,11 +323,15 @@
         App.ui.edit ? [
           h('button', { class: 'btn sm', onclick: () => App.openImport({ courseId: c.id }) }, ic('upload'), 'Import videos'),
           c.sections.length ? h('button', { class: 'btn sm', onclick: () => App.openOrganize(c.id) }, ic('wand'), 'Auto-organize') : null,
+          c.sections.some((x) => x.lessons.length) ? h('button', { class: 'btn sm', onclick: () => App.openMove(c) }, ic('arrows'), 'Move lessons') : null,
           h('button', { class: 'btn sm', onclick: async () => { const t = await App.prompt('New ' + App.layoutOf(c).section.toLowerCase(), { placeholder: 'e.g. Week 2 – Foundations' }); if (t) { const s = App.newSection(t); c.sections.push(s); App.db.ui.expanded[s.id] = true; App.save(); App.refresh(); } } }, ic('plus'), App.layoutOf(c).section),
           h('button', { class: 'btn sm', onclick: () => App.openCourseForm(c) }, ic('pencil'), 'Course settings'),
         ] : null));
 
-    const list = h('div', { class: 'secs' }, c.sections.map((s, i) => sectionEl(c, s, i, openIds)));
+    const gap = (i) => h('div', { class: 'sec-gap' }, h('button', { class: 'sec-gap-btn', type: 'button', title: 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' here', 'aria-label': 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' here', onclick: () => insertSection(c, i) }, ic('plus'), 'Add ' + App.layoutOf(c).section.toLowerCase() + ' here'));
+    const list = h('div', { class: 'secs' });
+    c.sections.forEach((s, i) => { if (App.ui.edit) list.append(gap(i)); list.append(sectionEl(c, s, i, openIds)); });
+    if (App.ui.edit && c.sections.length) list.append(gap(c.sections.length));
     let empty = null;
     if (!c.sections.length) {
       empty = h('div', { class: 'empty big' }, h('span', { class: 'empty-ico' }, ic('video')), h('h3', null, 'This course is empty'),
@@ -269,7 +377,7 @@
                   onclick: (e) => { e.preventDefault(); e.stopPropagation(); App.setDone(x.id, !App.isDone(x.id)); if (x.id === l.id) paintDone(); refreshOutline(); },
                   onkeydown: (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); e.currentTarget.click(); } } },
                   d ? ic('check-circle') : x.id === l.id ? ic('play') : ic(x.video ? 'circle' : 'file-text')),
-                h('span', { class: 'ol-t' }, x.title || 'Untitled'), x.video && x.video.duration ? h('small', null, App.fmtDur(x.video.duration)) : null);
+                (() => { const t = h('span', { class: 'ol-t' }, x.title || 'Untitled'); return h('span', { class: 'ol-tw' }, t, rnBtn('Rename lesson', () => App.inlineRename(t, x.title, (v) => { x.title = v; App.save(); if (x.id === l.id) App.refresh(); else refreshOutline(); }))); })(), x.video && x.video.duration ? h('small', null, App.fmtDur(x.video.duration)) : null);
             })));
           return box;
         })));
@@ -366,36 +474,64 @@
       h('button', { class: 'btn sm ghost show-outline', onclick: () => toggleOutline(true) }, ic('panel-left'), 'Outline'),
       h('nav', { class: 'crumbs', 'aria-label': 'Breadcrumb' }, h('a', { href: '#/c/' + c.id }, c.title), ic('chevron-right'), h('span', null, s.title)),
       h('span', { class: 'sp' }), h('span', { class: 'kbd-hint', title: 'Keyboard: K play/pause · J/L ±10s · N/P next/prev · F fullscreen' }, ic('keyboard')));
-    const titleEl = edit
-      ? h('input', { class: 'title-input', value: l.title, placeholder: 'Lesson title', 'aria-label': 'Lesson title', oninput: (e) => { l.title = e.target.value; App.save(); } })
-      : h('h1', { class: 'lesson-title' }, l.title);
-    if (edit) titleEl.addEventListener('change', refreshOutline);
-    const titleRow = h('div', { class: 'lt-row' }, h('div', { class: 'lt-t' }, titleEl, !edit && l.video && l.video.duration ? h('p', { class: 'muted' }, ic('clock'), App.fmtDur(l.video.duration)) : null), h('div', { class: 'row' }, doneBtn, navBtns));
+    const titleH = h('h1', { class: 'lesson-title' }, l.title);
+    const titleWrap = h('div', { class: 'lt-name' }, titleH,
+      h('button', { class: 'icon-btn sm rn-btn show', type: 'button', title: 'Rename this lesson', 'aria-label': 'Rename lesson', onclick: () => App.inlineRename(titleH, l.title, (v) => { l.title = v; App.save(); App.refresh(); }) }, ic('pencil')));
+    const editBtn = h('button', { class: 'btn', type: 'button', onclick: () => openLessonEditor() }, ic('pencil'), 'Edit');
+    const titleRow = h('div', { class: 'lt-row' }, h('div', { class: 'lt-t' }, titleWrap, l.video && l.video.duration ? h('p', { class: 'muted' }, ic('clock'), App.fmtDur(l.video.duration)) : null), h('div', { class: 'row' }, editBtn, doneBtn, navBtns));
 
-    /* body: description */
+    /* body: description (read-only here; editing happens in the popup) */
     const desc = h('div', { class: 'lesson-desc' });
-    if (edit) {
-      desc.append(App.blocksEditor(l, { onChange: App.save, label: 'Description & notes' }));
-    } else if (App.blocksHaveContent(l.blocks)) desc.append(App.renderBlocks(l.blocks));
-    else if (!l.video) desc.append(h('p', { class: 'muted' }, 'This lesson has no content yet.', ' ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); App.setEdit(true); } }, 'Turn on edit mode')), ' to add some.');
+    if (App.blocksHaveContent(l.blocks)) desc.append(App.renderBlocks(l.blocks));
+    else if (!l.video) desc.append(h('p', { class: 'muted' }, 'This lesson has no content yet. ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); openLessonEditor(); } }, 'Add some'), '.'));
 
-    /* edit-only panel */
-    let editPanel = null;
-    if (edit) {
-      const sel = h('select', { class: 'input sm', 'aria-label': 'Section', onchange: (e) => { moveLesson(c, l.id, e.target.value, null); } }, c.sections.map((x) => h('option', { value: x.id, selected: x.id === s.id || undefined }, x.title)));
-      const items = [];
-      if (l.video) {
-        const thumbInput = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async (e) => { const f = e.target.files[0]; if (!f) return; try { const r = await App.upload(f); l.thumb = r.file; l.thumbCustom = true; App.save(); App.refresh(); } catch (err) { App.toast(err.message, { type: 'error' }); } } });
-        items.push(h('div', { class: 'ep-row' }, h('div', { class: 'ep-info' }, ic('video'), h('div', null, h('strong', null, l.video.name || 'Video'), h('small', { class: 'muted' }, [App.fmtBytes(l.video.size), l.video.duration ? App.fmtDur(l.video.duration) : ''].filter(Boolean).join(' · ')))),
-          h('div', { class: 'row wrap' },
-            h('button', { class: 'btn sm', onclick: pickVideo }, ic('refresh'), 'Replace video'),
-            h('button', { class: 'btn sm', onclick: async () => { if (!vEl) return; try { const cv = document.createElement('canvas'); cv.width = 640; cv.height = 360; const ctx = cv.getContext('2d'); const s0 = Math.max(640 / vEl.videoWidth, 360 / vEl.videoHeight); ctx.drawImage(vEl, (640 - vEl.videoWidth * s0) / 2, (360 - vEl.videoHeight * s0) / 2, vEl.videoWidth * s0, vEl.videoHeight * s0); const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85)); const r = await App.upload(blob, { name: 'thumb.jpg' }); l.thumb = r.file; l.thumbCustom = true; App.save(); App.toast('Thumbnail updated from the current frame.', { type: 'success' }); } catch { App.toast('Couldn’t capture that frame.', { type: 'error' }); } } }, ic('image'), 'Use current frame as thumbnail'),
-            h('button', { class: 'btn sm', onclick: () => thumbInput.click() }, ic('upload'), 'Upload thumbnail'), thumbInput,
-            h('button', { class: 'btn sm danger', onclick: async () => { if (await App.confirm('Remove the video from this lesson? The notes stay.', { danger: true, okLabel: 'Remove video' })) { l.video = null; if (!l.thumbCustom) l.thumb = null; delete (App.db.progress[l.id] || {}).pos; App.save(); App.refresh(); } } }, ic('trash'), 'Remove video'))));
-      }
-      items.push(h('div', { class: 'ep-row' }, h('label', { class: 'ep-sec' }, h('span', null, 'Section'), sel),
-        h('button', { class: 'btn sm danger', onclick: async () => { if (await App.confirm(`Delete “${l.title}”? This can’t be undone.`, { danger: true, okLabel: 'Delete lesson' })) { s.lessons.splice(s.lessons.indexOf(l), 1); App.removeLessonData(l); App.save(); App.go('#/c/' + c.id); } } }, ic('trash'), 'Delete lesson')));
-      editPanel = h('div', { class: 'edit-panel' }, h('div', { class: 'bed-label' }, 'Lesson settings'), ...items);
+    /* the lesson editor: a popup, so closing it drops you right back where you were */
+    function openLessonEditor() {
+      if (vEl) vEl.pause();
+      let changed = false, gone = false, m;
+      const touch = () => { changed = true; App.save(); };
+      const titleIn = h('input', { class: 'input', value: l.title, placeholder: 'Lesson title', 'aria-label': 'Lesson title', oninput: (e) => { l.title = e.target.value; touch(); } });
+      const secSel = h('select', { class: 'input', 'aria-label': 'Section', onchange: (e) => { changed = true; moveLesson(c, l.id, e.target.value, null); } },
+        c.sections.map((x) => h('option', { value: x.id, selected: x.id === s.id || undefined }, x.title)));
+      const videoBox = h('div', { class: 'ep-box' });
+      const thumbInput = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async (e) => { const f = e.target.files[0]; if (!f) return; try { const r = await App.upload(f); l.thumb = r.file; l.thumbCustom = true; touch(); App.toast('Thumbnail updated.', { type: 'success' }); } catch (err) { App.toast(err.message, { type: 'error' }); } } });
+      const frameThumb = async () => {
+        if (!vEl) return;
+        try {
+          const cv = document.createElement('canvas'); cv.width = 640; cv.height = 360; const ctx = cv.getContext('2d');
+          const k = Math.max(640 / vEl.videoWidth, 360 / vEl.videoHeight);
+          ctx.drawImage(vEl, (640 - vEl.videoWidth * k) / 2, (360 - vEl.videoHeight * k) / 2, vEl.videoWidth * k, vEl.videoHeight * k);
+          const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85));
+          const r = await App.upload(blob, { name: 'thumb.jpg' }); l.thumb = r.file; l.thumbCustom = true; touch();
+          App.toast('Thumbnail updated from the current frame.', { type: 'success' });
+        } catch { App.toast('Couldn’t capture that frame.', { type: 'error' }); }
+      };
+      const paintVideo = () => {
+        videoBox.replaceChildren();
+        if (l.video) {
+          videoBox.append(h('div', { class: 'ep-info' }, ic('video'), h('div', null, h('strong', null, l.video.name || 'Video'), h('small', { class: 'muted' }, [App.fmtBytes(l.video.size), l.video.duration ? App.fmtDur(l.video.duration) : ''].filter(Boolean).join(' · ')))),
+            h('div', { class: 'row wrap' },
+              h('button', { class: 'btn sm', type: 'button', onclick: () => { m.close(); pickVideo(); } }, ic('refresh'), 'Replace video'),
+              h('button', { class: 'btn sm', type: 'button', onclick: frameThumb }, ic('image'), 'Use current frame as thumbnail'),
+              h('button', { class: 'btn sm', type: 'button', onclick: () => thumbInput.click() }, ic('upload'), 'Upload thumbnail'), thumbInput,
+              h('button', { class: 'btn sm danger', type: 'button', onclick: async () => { if (await App.confirm('Remove the video from this lesson? The notes stay.', { danger: true, okLabel: 'Remove video' })) { l.video = null; if (!l.thumbCustom) l.thumb = null; delete (App.db.progress[l.id] || {}).pos; touch(); paintVideo(); } } }, ic('trash'), 'Remove video')));
+        } else {
+          videoBox.append(h('div', { class: 'ep-info' }, ic('file-text'), h('div', null, h('strong', null, 'Text-only lesson'), h('small', { class: 'muted' }, 'No video attached.'))),
+            h('button', { class: 'btn sm', type: 'button', onclick: () => { m.close(); pickVideo(); } }, ic('upload'), 'Add a video'));
+        }
+      };
+      paintVideo();
+      const body = h('div', { class: 'le' },
+        h('label', { class: 'field' }, h('span', null, 'Title'), titleIn),
+        h('div', { class: 'le-two' },
+          h('label', { class: 'field' }, h('span', null, App.layoutOf(c).section), secSel),
+          h('div', { class: 'field' }, h('span', null, 'Order'), h('button', { class: 'btn', type: 'button', onclick: () => { m.close(); App.openMove(c, [l.id]); } }, ic('arrows'), 'Move to…'))),
+        h('div', { class: 'field' }, h('span', null, 'Video'), videoBox),
+        App.blocksEditor(l, { onChange: touch, label: 'Description, links & downloads' }));
+      m = App.modal({ title: 'Edit lesson', subtitle: 'Changes save as you type. Close this when you’re done.', wide: true, className: 'lesson-modal', body,
+        actions: [{ label: 'Delete lesson', danger: true, left: true, icon: 'trash', onClick: async () => { if (await App.confirm(`Delete “${l.title}”? This can’t be undone.`, { danger: true, okLabel: 'Delete lesson' })) { gone = true; s.lessons.splice(s.lessons.indexOf(l), 1); App.removeLessonData(l); App.save(); App.go('#/c/' + c.id); } else return false; } },
+          { label: 'Done', primary: true }],
+        onClose: () => { if (changed && !gone) App.refresh(); } });
     }
 
     const pn = h('div', { class: 'pn' },
@@ -404,12 +540,12 @@
 
     paintDone();
     const completeBar = h('div', { class: 'complete-bar' }, pbar, h('div', { class: 'row' }, doneBtn2, nextBtn2));
-    mainEl.append(...[topbar, stage, titleRow, desc, editPanel, completeBar, pn].filter(Boolean));
+    mainEl.append(...[topbar, stage, titleRow, desc, completeBar, pn].filter(Boolean));
     layout.append(outline, mainEl, h('div', { class: 'ol-scrim', onclick: () => toggleOutline(false) }));
 
     /* keyboard shortcuts */
     const onKey = (e) => {
-      if (e.target.closest('input,textarea,select,[contenteditable]') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if ((App._modals && App._modals.length) || e.target.closest('input,textarea,select,[contenteditable]') || e.metaKey || e.ctrlKey || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === 'n' && next) return App.go(`#/c/${c.id}/l/${next.l.id}`);
       if (k === 'p' && prev) return App.go(`#/c/${c.id}/l/${prev.l.id}`);
@@ -420,6 +556,7 @@
       else if (k === 'f') { document.fullscreenElement ? document.exitFullscreen() : vEl.requestFullscreen && vEl.requestFullscreen(); }
     };
     document.addEventListener('keydown', onKey);
+    if (App.ui.pendingEdit === l.id) { App.ui.pendingEdit = null; setTimeout(openLessonEditor, 60); }
     App.onLeave(() => { document.removeEventListener('keydown', onKey); if (vEl && vEl.currentTime > 0 && App.db.progress[l.id] && !App.isDone(l.id)) { App.db.progress[l.id].pos = Math.floor(vEl.currentTime); App.save(); } });
     return layout;
   };

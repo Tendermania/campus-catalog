@@ -24,6 +24,9 @@ Copy that folder to back up or move to another machine. Delete it to start from 
 - **Downloads**: in edit mode, add a **Download / file** block to any lesson or assignment (zip, PDF, anything except web pages/scripts). Viewers get a download card.
 - **Completion**: tick the circle on any lesson (cards, rows, the outline, or the bar under a lesson). Each course shows its own completion %.
 - **Course style**: pick Circle, Skool or SOM per course (Course settings, or when importing). Styles are approximations of those platforms' layouts.
+- **Moving things**: in edit mode, **Move lessons** (or a lesson's ⋯ → *Move to…*) lets you tick any lessons and send them to any section, at the start, the end or after a specific lesson. Hover between sections to **Add section here**, or use ⋯ → *Start a new section from here* to split a section in two.
+- **Renaming**: hover any lesson or section title and click the pencil. No edit mode needed.
+- **Lesson editor**: the **Edit** button on a lesson opens a popup (title, section, video, notes, links, downloads). Close it and you're right back where you were.
 - **Auto-organize** regroups lessons you already have (with undo).
 - **Links**: a URL on its own line in a text note becomes a link block; flip **Embed** to show YouTube/Vimeo/Loom/Google Drive/images/video files inline.
 - **AI**: Settings → pick Ollama / LM Studio / any OpenAI-compatible server, hit *Connect & list models*. Homework → write your answer → *Get AI feedback*. Add private grading notes per assignment in edit mode.
@@ -34,3 +37,6 @@ Keyboard on a lesson: `K` play/pause · `J`/`L` ∓10s · `N`/`P` next/previous 
 - Videos must be browser-playable (MP4 H.264/AAC is safest).
 - The server only listens on your own machine (127.0.0.1). To use it from another device on your network: `HOST=0.0.0.0 node server.js` (anyone on that network could then open it).
 - Your AI API key (if any) is stored in plain text in `data/db.json`.
+
+## Credits
+Bundles the Inter typeface (SIL Open Font License 1.1), see `public/fonts/LICENSE.txt`.

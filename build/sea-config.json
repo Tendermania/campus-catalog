@@ -4,6 +4,11 @@
  "disableExperimentalSEAWarning": true,
  "assets": {
   "public/css/app.css": "/home/user/campus/public/css/app.css",
+  "public/fonts/Inter-Bold.otf": "/home/user/campus/public/fonts/Inter-Bold.otf",
+  "public/fonts/Inter-Medium.otf": "/home/user/campus/public/fonts/Inter-Medium.otf",
+  "public/fonts/Inter-Regular.otf": "/home/user/campus/public/fonts/Inter-Regular.otf",
+  "public/fonts/Inter-SemiBold.otf": "/home/user/campus/public/fonts/Inter-SemiBold.otf",
+  "public/fonts/LICENSE.txt": "/home/user/campus/public/fonts/LICENSE.txt",
   "public/index.html": "/home/user/campus/public/index.html",
   "public/js/blocks.js": "/home/user/campus/public/js/blocks.js",
   "public/js/core.js": "/home/user/campus/public/js/core.js",
