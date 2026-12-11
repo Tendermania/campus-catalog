@@ -157,11 +157,30 @@
   App.flat = (c) => c.sections.flatMap((s) => s.lessons.map((l) => ({ l, s })));
   /* ---------- course layout styles ---------- */
   App.LAYOUTS = {
-    circle: { name: 'Circle', blurb: 'Collapsible sections with a thumbnail grid. Outline on the left.', section: 'Section', sections: 'Sections' },
-    skool:  { name: 'Skool',  blurb: 'Modules with a compact lesson list and check-offs. Outline on the left.', section: 'Module', sections: 'Modules' },
-    som:    { name: 'SOM',    blurb: 'Numbered chapters, always open, with small thumbnails. Outline on the right.', section: 'Chapter', sections: 'Chapters' },
+    circle: { name: 'Circle', blurb: 'Collapsible sections with a thumbnail grid. Outline on the left.', section: 'Section', sections: 'Sections', group: 'Group' },
+    skool:  { name: 'Skool',  blurb: 'Modules with a compact lesson list and check-offs. Outline on the left.', section: 'Module', sections: 'Modules', group: 'Group' },
+    som:    { name: 'SOM',    blurb: 'Numbered chapters, always open, with small thumbnails. Outline on the right.', section: 'Chapter', sections: 'Chapters', group: 'Part' },
   };
   App.layoutKey = (c) => (c && App.LAYOUTS[c.layout] ? c.layout : App.LAYOUTS[App.db.settings.layout] ? App.db.settings.layout : 'circle');
+  // Groups sit above sections (e.g. "Week 1" holding several sections). A section points at its group with `group`.
+  // Keeps each group's sections side by side and drops groups that have no sections left.
+  App.fixGroups = (c) => {
+    c.groups = c.groups || [];
+    let changed = false;
+    const ids = new Set(c.groups.map((g) => g.id));
+    c.sections.forEach((s) => { if (s.group && !ids.has(s.group)) { s.group = null; changed = true; } });
+    const used = new Set(c.sections.map((s) => s.group).filter(Boolean));
+    if (c.groups.some((g) => !used.has(g.id))) { c.groups = c.groups.filter((g) => used.has(g.id)); changed = true; }
+    const out = [], placed = new Set();
+    for (const s of c.sections) {
+      if (!s.group) { out.push(s); continue; }
+      if (placed.has(s.group)) continue;
+      placed.add(s.group); out.push(...c.sections.filter((x) => x.group === s.group));
+    }
+    if (out.some((s, i) => s !== c.sections[i])) { c.sections.splice(0, c.sections.length, ...out); changed = true; }
+    if (changed) App.save();
+    return changed;
+  };
   App.layoutOf = (c) => App.LAYOUTS[App.layoutKey(c)];
 
   App.isDone = (lid) => !!(App.db.progress[lid] && App.db.progress[lid].done);

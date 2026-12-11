@@ -90,17 +90,19 @@
     const i = c.sections.findIndex((s) => s.id === sid); if (i < 0) return;
     const [s] = c.sections.splice(i, 1);
     const ri = c.sections.findIndex((x) => x.id === refSid);
+    if (ri >= 0) s.group = c.sections[ri].group || null;
     c.sections.splice(ri + (pos === 'after' ? 1 : 0), 0, s);
-    App.save(); App.refresh();
+    App.fixGroups(c); App.save(); App.refresh();
   }
   const rnBtn = (label, run) => h('button', { class: 'icon-btn sm rn-btn', type: 'button', title: label, 'aria-label': label, onclick: (e) => { e.preventDefault(); e.stopPropagation(); run(); } }, ic('pencil'));
 
-  async function insertSection(c, index, { splitFrom = null } = {}) {
+  async function insertSection(c, index, { splitFrom = null, group = null } = {}) {
     const L = App.layoutOf(c);
     const t = await App.prompt('New ' + L.section.toLowerCase(), { placeholder: 'e.g. Week 2 – Foundations' });
     if (!t) return;
     const sec = App.newSection(t);
-    if (splitFrom) { // lessons from this one to the end of its section move into the new section
+    if (group) sec.group = group;
+    if (splitFrom) { sec.group = splitFrom.s.group || null; // lessons from this one to the end of its section move into the new section
       const { s, i } = splitFrom; sec.lessons = s.lessons.splice(i); index = c.sections.indexOf(s) + 1;
     }
     c.sections.splice(Math.max(0, Math.min(index, c.sections.length)), 0, sec);
@@ -188,6 +190,87 @@
       } }] });
   }
 
+
+  /* ---------- groups: several sections under one bigger heading ---------- */
+  App.openGroup = (c, preIds = [], presetGroup = null) => {
+    App.fixGroups(c);
+    const L = App.layoutOf(c), G = L.group.toLowerCase(), S = L.section.toLowerCase();
+    const pick = new Set(preIds);
+    const st = { to: presetGroup || (c.groups.find((g) => c.sections.some((s) => pick.has(s.id) && s.group === g.id)) || {}).id || '__new', name: '' };
+    if (st.to === '__new' && !pick.size && c.groups.length) st.to = c.groups[0].id;
+    const listEl = h('div', { class: 'mv-list', role: 'group', 'aria-label': 'Sections' }), destEl = h('div', { class: 'mv-dest' });
+    let modal;
+    const gname = (id) => (c.groups.find((g) => g.id === id) || {}).title;
+    const paintList = () => {
+      listEl.replaceChildren(...c.sections.map((s) => h('label', { class: 'mv-les mv-flat' + (pick.has(s.id) ? ' on' : '') },
+        h('input', { type: 'checkbox', checked: pick.has(s.id) || undefined, onchange: (e) => { e.target.checked ? pick.add(s.id) : pick.delete(s.id); paintList(); paintHint(); } }),
+        h('span', { class: 'mv-t' }, s.title), h('small', { class: 'muted' }, s.group ? gname(s.group) : App.plural(s.lessons.length, 'lesson')))));
+    };
+    const paintHint = () => { modal && (modal.hint.textContent = pick.size ? `${App.plural(pick.size, S)} selected` : `Tick the ${S}s to put together.`); };
+    const paintDest = () => {
+      destEl.replaceChildren(h('label', { class: 'field' }, h('span', null, 'Put them in'),
+        h('select', { class: 'input', 'aria-label': 'Destination', onchange: (e) => { st.to = e.target.value; paintDest(); } },
+          h('option', { value: '__new', selected: st.to === '__new' || undefined }, '＋ New ' + G + '…'),
+          ...c.groups.map((g) => h('option', { value: g.id, selected: st.to === g.id || undefined }, g.title)),
+          h('option', { value: '__none', selected: st.to === '__none' || undefined }, 'No ' + G + ' (take them out of any)'))));
+      if (st.to === '__new') destEl.append(h('label', { class: 'field' }, h('span', null, L.group + ' name'), h('input', { class: 'input', placeholder: 'e.g. Week 1', value: st.name, oninput: (e) => { st.name = e.target.value; } })));
+    };
+    paintList(); paintDest();
+    modal = App.modal({ title: 'Group ' + S + 's', subtitle: `Gather several ${S}s under one bigger heading, like all of Week 1.`, wide: true, className: 'mv-modal', body: h('div', { class: 'mv' }, listEl, destEl),
+      actions: [{ label: 'Cancel', ghost: true }, { label: 'Apply', primary: true, icon: 'layers', onClick: () => {
+        if (!pick.size) { App.toast(`Tick at least one ${S}.`, { type: 'error' }); return false; }
+        let gid = null;
+        if (st.to === '__new') {
+          if (!st.name.trim()) { App.toast(`Give the ${G} a name.`, { type: 'error' }); return false; }
+          const g = { id: App.uid('g_'), title: st.name.trim() }; c.groups.push(g); gid = g.id;
+        } else if (st.to !== '__none') gid = st.to;
+        c.sections.forEach((s) => { if (pick.has(s.id)) s.group = gid; });
+        if (gid) App.db.ui.expanded[gid] = true;
+        App.fixGroups(c); App.save(); App.refresh();
+        App.toast(gid ? `Grouped ${App.plural(pick.size, S)}.` : `Took ${App.plural(pick.size, S)} out of their ${G}.`, { type: 'success' });
+      } }] });
+    paintHint();
+  };
+
+  function moveGroup(c, gid, dir) {
+    const items = []; c.sections.forEach((s) => { if (s.group) { let it = items.find((x) => x.g === s.group); if (!it) items.push(it = { g: s.group, secs: [] }); it.secs.push(s); } else items.push({ g: null, secs: [s] }); });
+    const i = items.findIndex((x) => x.g === gid), j = i + dir; if (i < 0 || j < 0 || j >= items.length) return;
+    [items[i], items[j]] = [items[j], items[i]];
+    c.sections.splice(0, c.sections.length, ...items.flatMap((x) => x.secs)); App.save(); App.refresh();
+  }
+  function groupMenu(anchor, c, g, members) {
+    const L = App.layoutOf(c), G = L.group.toLowerCase(), S = L.section.toLowerCase();
+    App.menu(anchor, [
+      { label: 'Rename ' + G, icon: 'pencil', onClick: async () => { const t = await App.prompt('Rename ' + G, { value: g.title }); if (t) { g.title = t; App.save(); App.refresh(); } } },
+      { label: 'Add a new ' + S + ' inside', icon: 'plus', onClick: () => insertSection(c, c.sections.indexOf(members[members.length - 1]) + 1, { group: g.id }) },
+      { label: 'Add existing ' + S + 's…', icon: 'layers', onClick: () => App.openGroup(c, [], g.id) },
+      '-',
+      { label: 'Move up', icon: 'arrow-up', onClick: () => moveGroup(c, g.id, -1) },
+      { label: 'Move down', icon: 'arrow-down', onClick: () => moveGroup(c, g.id, 1) },
+      '-',
+      { label: 'Ungroup (keep the ' + S + 's)', icon: 'x', onClick: async () => { if (await App.confirm(`Ungroup “${g.title}”? Its ${S}s and lessons stay, they just stop being grouped.`, { okLabel: 'Ungroup' })) { members.forEach((s) => { s.group = null; }); App.fixGroups(c); App.save(); App.refresh(); } } },
+    ]);
+  }
+  function groupEl(c, g, members, kids) {
+    const L = App.layoutOf(c);
+    const open = g.id in App.db.ui.expanded ? App.db.ui.expanded[g.id] : true;
+    const lessons = members.flatMap((s) => s.lessons), done = lessons.filter((l) => App.isDone(l.id)).length;
+    const dur = lessons.reduce((t, l) => t + ((l.video && l.video.duration) || 0), 0);
+    const pct = lessons.length ? Math.round((done / lessons.length) * 100) : 0;
+    const t = h('strong', null, g.title);
+    const head = h('div', { class: 'grp-h', role: 'button', tabindex: '0', 'aria-expanded': String(open),
+      onclick: (e) => { if (e.target.closest('.sec-tools, .rn-btn, .rn-input')) return; toggle(); },
+      onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === head) { e.preventDefault(); toggle(); } } },
+      h('div', { class: 'grp-t' }, h('span', { class: 'sec-name' }, t, rnBtn('Rename ' + L.group.toLowerCase(), () => App.inlineRename(t, g.title, (v) => { g.title = v; App.save(); App.refresh(); }))),
+        h('span', { class: 'muted' }, [App.plural(members.length, L.section.toLowerCase()), App.plural(lessons.length, 'lesson'), App.fmtTotal(dur)].filter(Boolean).join(' · '))),
+      h('div', { class: 'sec-r' }, h('span', { class: 'grp-prog' }, h('span', { class: 'bar thin' }, h('i', { style: { width: pct + '%' } })), h('span', { class: 'sec-done' + (done === lessons.length && lessons.length ? ' all' : '') }, `${pct}%`)),
+        App.ui.edit ? h('span', { class: 'sec-tools' }, (() => { const b = h('button', { class: 'icon-btn sm', title: L.group + ' options', 'aria-label': L.group + ' options', onclick: () => groupMenu(b, c, g, members) }, ic('more')); return b; })()) : null,
+        h('span', { class: 'chev' }, ic('chevron-down'))));
+    const el = h('section', { class: 'grp' + (open ? ' open' : ''), 'data-id': g.id }, head, h('div', { class: 'grp-body' }, h('div', { class: 'grp-inner' }, ...kids)));
+    function toggle() { const o = !el.classList.contains('open'); el.classList.toggle('open', o); head.setAttribute('aria-expanded', String(o)); App.db.ui.expanded[g.id] = o; App.save(); }
+    return el;
+  }
+
   function addLesson(c, s) {
     const l = App.newLesson('New lesson'); s.lessons.push(l); App.db.ui.expanded[s.id] = true; App.save();
     App.ui.pendingEdit = l.id;
@@ -214,8 +297,9 @@
       { label: 'Add lesson', icon: 'plus', onClick: () => addLesson(c, s) },
       { label: 'Import videos here', icon: 'upload', onClick: () => App.openImport({ courseId: c.id, sectionId: s.id }) },
       '-',
-      { label: 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' above', icon: 'plus', onClick: () => insertSection(c, i) },
-      { label: 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' below', icon: 'plus', onClick: () => insertSection(c, i + 1) },
+      { label: 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' above', icon: 'plus', onClick: () => insertSection(c, i, { group: s.group || null }) },
+      { label: 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' below', icon: 'plus', onClick: () => insertSection(c, i + 1, { group: s.group || null }) },
+      { label: s.group ? 'Change ' + App.layoutOf(c).group.toLowerCase() + '…' : 'Put in a ' + App.layoutOf(c).group.toLowerCase() + '…', icon: 'layers', onClick: () => App.openGroup(c, [s.id]) },
       '-',
       { label: 'Move to…', icon: 'arrows', onClick: () => openMoveSection(c, s) },
       { label: 'Move up', icon: 'arrow-up', onClick: () => { if (i > 0) { App.moveItem(c.sections, i, i - 1); App.save(); App.refresh(); } } },
@@ -302,6 +386,7 @@
   App.views.course = (cid) => {
     const c = App.course(cid);
     if (!c) return notFound('That course doesn’t exist.');
+    App.fixGroups(c);
     const st = App.stats(c), next = App.nextUp(c);
     const openIds = new Set(next ? [next.s.id] : c.sections[0] ? [c.sections[0].id] : []);
 
@@ -324,13 +409,28 @@
           h('button', { class: 'btn sm', onclick: () => App.openImport({ courseId: c.id }) }, ic('upload'), 'Import videos'),
           c.sections.length ? h('button', { class: 'btn sm', onclick: () => App.openOrganize(c.id) }, ic('wand'), 'Auto-organize') : null,
           c.sections.some((x) => x.lessons.length) ? h('button', { class: 'btn sm', onclick: () => App.openMove(c) }, ic('arrows'), 'Move lessons') : null,
+          c.sections.length > 1 ? h('button', { class: 'btn sm', onclick: () => App.openGroup(c) }, ic('layers'), 'Group ' + App.layoutOf(c).sections.toLowerCase()) : null,
           h('button', { class: 'btn sm', onclick: async () => { const t = await App.prompt('New ' + App.layoutOf(c).section.toLowerCase(), { placeholder: 'e.g. Week 2 – Foundations' }); if (t) { const s = App.newSection(t); c.sections.push(s); App.db.ui.expanded[s.id] = true; App.save(); App.refresh(); } } }, ic('plus'), App.layoutOf(c).section),
           h('button', { class: 'btn sm', onclick: () => App.openCourseForm(c) }, ic('pencil'), 'Course settings'),
         ] : null));
 
-    const gap = (i) => h('div', { class: 'sec-gap' }, h('button', { class: 'sec-gap-btn', type: 'button', title: 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' here', 'aria-label': 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' here', onclick: () => insertSection(c, i) }, ic('plus'), 'Add ' + App.layoutOf(c).section.toLowerCase() + ' here'));
+    const gap = (i, gid) => h('div', { class: 'sec-gap' }, h('button', { class: 'sec-gap-btn', type: 'button', title: 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' here', 'aria-label': 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' here', onclick: () => insertSection(c, i, { group: gid || null }) }, ic('plus'), 'Add ' + App.layoutOf(c).section.toLowerCase() + ' here'));
     const list = h('div', { class: 'secs' });
-    c.sections.forEach((s, i) => { if (App.ui.edit) list.append(gap(i)); list.append(sectionEl(c, s, i, openIds)); });
+    const items = [];
+    c.sections.forEach((s, i) => {
+      const g = s.group && c.groups.find((x) => x.id === s.group);
+      if (g) { let it = items.find((x) => x.g === g); if (!it) items.push(it = { g, secs: [] }); it.secs.push({ s, i }); } else items.push({ secs: [{ s, i }] });
+    });
+    items.forEach((it) => {
+      const first = it.secs[0].i, last = it.secs[it.secs.length - 1].i;
+      if (App.ui.edit) list.append(gap(first));
+      if (!it.g) { list.append(sectionEl(c, it.secs[0].s, first, openIds)); return; }
+      const kids = [];
+      if (App.ui.edit) kids.push(gap(first, it.g.id));
+      it.secs.forEach(({ s, i }, k) => { if (App.ui.edit && k > 0) kids.push(gap(i, it.g.id)); kids.push(sectionEl(c, s, i, openIds)); });
+      if (App.ui.edit) kids.push(gap(last + 1, it.g.id));
+      list.append(groupEl(c, it.g, it.secs.map((x) => x.s), kids));
+    });
     if (App.ui.edit && c.sections.length) list.append(gap(c.sections.length));
     let empty = null;
     if (!c.sections.length) {
@@ -346,6 +446,7 @@
   App.views.lesson = (cid, lid) => {
     const c = App.course(cid);
     if (!c) return notFound('That course doesn’t exist.');
+    App.fixGroups(c);
     const flat = App.flat(c), idx = flat.findIndex((x) => x.l.id === lid);
     if (idx < 0) return notFound('That lesson doesn’t exist.');
     const { l, s } = flat[idx];
@@ -365,7 +466,9 @@
           h('a', { class: 'icon-btn', href: '#/c/' + c.id, title: 'Back to all lessons', 'aria-label': 'Back to all lessons' }, ic('arrow-left')),
           h('div', { class: 'ol-prog' }, h('div', { class: 'ol-prog-t' }, h('span', null, `${st.done} of ${st.total} completed`), h('b', null, st.pct + '%')), bar(st.pct)),
           h('button', { class: 'icon-btn ol-close', title: 'Hide outline', 'aria-label': 'Hide outline', onclick: () => toggleOutline(false) }, ic('x'))),
-        h('div', { class: 'ol-list' }, c.sections.map((sec) => {
+        h('div', { class: 'ol-list' }, c.sections.flatMap((sec, si) => {
+          const grp = sec.group && (si === 0 || c.sections[si - 1].group !== sec.group) ? (c.groups || []).find((g) => g.id === sec.group) : null;
+          const grpEl = grp ? h('div', { class: 'ol-grp' }, grp.title) : null;
           const open = openSecs.has(sec.id);
           const box = h('div', { class: 'ol-sec' + (open ? ' open' : '') },
             h('button', { class: 'ol-sh', 'aria-expanded': String(open), onclick: (e) => { const o = !box.classList.contains('open'); box.classList.toggle('open', o); e.currentTarget.setAttribute('aria-expanded', String(o)); o ? openSecs.add(sec.id) : openSecs.delete(sec.id); } },
@@ -379,7 +482,7 @@
                   d ? ic('check-circle') : x.id === l.id ? ic('play') : ic(x.video ? 'circle' : 'file-text')),
                 (() => { const t = h('span', { class: 'ol-t' }, x.title || 'Untitled'); return h('span', { class: 'ol-tw' }, t, rnBtn('Rename lesson', () => App.inlineRename(t, x.title, (v) => { x.title = v; App.save(); if (x.id === l.id) App.refresh(); else refreshOutline(); }))); })(), x.video && x.video.duration ? h('small', null, App.fmtDur(x.video.duration)) : null);
             })));
-          return box;
+          return [grpEl, box].filter(Boolean);
         })));
     };
     const refreshOutline = () => { const n = buildOutline(); outline.replaceWith(n); outline = n; };

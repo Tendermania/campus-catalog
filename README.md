@@ -25,6 +25,7 @@ Copy that folder to back up or move to another machine. Delete it to start from 
 - **Completion**: tick the circle on any lesson (cards, rows, the outline, or the bar under a lesson). Each course shows its own completion %.
 - **Course style**: pick Circle, Skool or SOM per course (Course settings, or when importing). Styles are approximations of those platforms' layouts.
 - **Moving things**: in edit mode, **Move lessons** (or a lesson's ⋯ → *Move to…*) lets you tick any lessons and send them to any section, at the start, the end or after a specific lesson. Hover between sections to **Add section here**, or use ⋯ → *Start a new section from here* to split a section in two.
+- **Groups**: in edit mode, **Group sections** (or a section's ⋯ → *Put in a group…*) gathers several sections under one bigger collapsible heading, like all of Week 1. Groups show their own progress, can be renamed, moved or ungrouped from their ⋯ menu, and appear as headings in the lesson outline.
 - **Renaming**: hover any lesson or section title and click the pencil. No edit mode needed.
 - **Lesson editor**: the **Edit** button on a lesson opens a popup (title, section, video, notes, links, downloads). Close it and you're right back where you were.
 - **Homework from your lessons**: Homework → *Generate with AI* writes assignments from your lesson titles and written notes (one per section, per lesson, or one overall), shows them for review, then adds the ones you keep. It can't see what's said in the videos, only what's written.
