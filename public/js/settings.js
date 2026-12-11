@@ -71,6 +71,9 @@
     paintAccent();
     const toggle = (label, desc, key) => h('label', { class: 'switch row-switch' }, h('input', { type: 'checkbox', checked: !!s[key], onchange: (e) => { s[key] = e.target.checked; App.save(); } }), h('i'), h('span', null, h('strong', null, label), h('small', { class: 'muted' }, desc)));
     const lookCard = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Appearance & playback')),
+      h('label', { class: 'field' }, h('span', null, 'Default course style (for new courses)'),
+        h('select', { class: 'input', onchange: (e) => { s.layout = e.target.value; save(); } }, ...Object.entries(App.LAYOUTS).map(([k, v]) => h('option', { value: k, selected: (s.layout || 'circle') === k || undefined }, v.name))),
+        h('small', { class: 'muted' }, 'Each course keeps its own style. Change one from its “Course settings” while editing.')),
       h('div', { class: 'field' }, h('span', null, 'Accent color'), accentRow),
       h('div', { class: 'stack' }, toggle('Autoplay next lesson', 'When a video ends, continue to the next lesson after a short countdown.', 'autoplayNext'), toggle('Mark complete automatically', 'A lesson is checked off once you’ve watched 90% of it.', 'autoComplete')));
 

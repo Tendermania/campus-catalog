@@ -48,6 +48,7 @@
     sliders: '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/>',
     sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
     upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+    paperclip: '<path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
     grip: '<circle cx="9" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="18" r="1"/>',
     'arrow-up': '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
@@ -97,7 +98,7 @@
   App.DEFAULT_SYSTEM = DEFAULT_SYSTEM;
   App.defaultDb = () => ({
     v: 1,
-    settings: { accent: '#8b7bff', autoplayNext: true, autoComplete: true, rate: 1, ai: { preset: 'ollama', baseUrl: 'http://localhost:11434/v1', apiKey: '', model: '', temperature: 0.4, system: DEFAULT_SYSTEM } },
+    settings: { layout: 'circle', accent: '#8b7bff', autoplayNext: true, autoComplete: true, rate: 1, ai: { preset: 'ollama', baseUrl: 'http://localhost:11434/v1', apiKey: '', model: '', temperature: 0.4, system: DEFAULT_SYSTEM } },
     courses: [], progress: {}, ui: { expanded: {}, last: {}, outlineHidden: false },
   });
   const merge = (def, src) => { if (!src || typeof src !== 'object' || Array.isArray(src)) return def; const o = { ...def }; for (const k of Object.keys(src)) o[k] = def[k] && typeof def[k] === 'object' && !Array.isArray(def[k]) ? merge(def[k], src[k]) : src[k]; return o; };
@@ -141,6 +142,15 @@
   /* ---------- course helpers ---------- */
   App.course = (id) => App.db.courses.find((c) => c.id === id);
   App.flat = (c) => c.sections.flatMap((s) => s.lessons.map((l) => ({ l, s })));
+  /* ---------- course layout styles ---------- */
+  App.LAYOUTS = {
+    circle: { name: 'Circle', blurb: 'Collapsible sections with a thumbnail grid. Outline on the left.', section: 'Section', sections: 'Sections' },
+    skool:  { name: 'Skool',  blurb: 'Modules with a compact lesson list and check-offs. Outline on the left.', section: 'Module', sections: 'Modules' },
+    som:    { name: 'SOM',    blurb: 'Numbered chapters, always open, with small thumbnails. Outline on the right.', section: 'Chapter', sections: 'Chapters' },
+  };
+  App.layoutKey = (c) => (c && App.LAYOUTS[c.layout] ? c.layout : App.LAYOUTS[App.db.settings.layout] ? App.db.settings.layout : 'circle');
+  App.layoutOf = (c) => App.LAYOUTS[App.layoutKey(c)];
+
   App.isDone = (lid) => !!(App.db.progress[lid] && App.db.progress[lid].done);
   App.setDone = (lid, done) => { const p = (App.db.progress[lid] = App.db.progress[lid] || {}); p.done = done; p.ts = Date.now(); App.save(); };
   App.stats = (c) => {
@@ -163,8 +173,8 @@
     const hue = ((obj.cover && obj.cover.hue != null ? obj.cover.hue : 255) + shift + 360) % 360;
     return `radial-gradient(120% 120% at 0% 0%, hsl(${hue} 85% 62% / .95), transparent 60%), radial-gradient(110% 110% at 100% 100%, hsl(${(hue + 55) % 360} 85% 48% / .95), transparent 58%), hsl(${(hue + 25) % 360} 45% 16%)`;
   };
-  App.newCourse = ({ title, description, hue, image }) => {
-    const c = { id: App.uid('c_'), title: title || 'Untitled course', description: description || '', cover: { hue: hue != null ? hue : 255, image: image || null }, sections: [], homework: [], createdAt: Date.now() };
+  App.newCourse = ({ title, description, hue, image, layout }) => {
+    const c = { id: App.uid('c_'), title: title || 'Untitled course', description: description || '', cover: { hue: hue != null ? hue : 255, image: image || null }, sections: [], homework: [], layout: App.LAYOUTS[layout] ? layout : App.db.settings.layout || 'circle', createdAt: Date.now() };
     App.db.courses.push(c); App.save(); return c;
   };
   App.newLesson = (title = 'New lesson') => ({ id: App.uid('l_'), title, video: null, thumb: null, blocks: [] });
@@ -176,10 +186,10 @@
   App.refresh = () => App.render && App.render({ keepScroll: true });
 
   /* ---------- uploads ---------- */
-  App.upload = (file, { name, onProgress } = {}) => {
+  App.upload = (file, { name, onProgress, kind } = {}) => {
     const xhr = new XMLHttpRequest();
     const p = new Promise((res, rej) => {
-      xhr.open('POST', '/api/upload?name=' + encodeURIComponent(name || file.name));
+      xhr.open('POST', '/api/upload?name=' + encodeURIComponent(name || file.name) + (kind ? '&kind=' + kind : ''));
       xhr.setRequestHeader('content-type', 'application/octet-stream');
       xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total, e.loaded, e.total); };
       xhr.onload = () => { let j = {}; try { j = JSON.parse(xhr.responseText); } catch {} xhr.status < 300 && j.file ? res(j) : rej(new Error(j.error || 'Upload failed')); };
@@ -239,6 +249,7 @@
     const close = (result) => { back.remove(); App._modals = (App._modals || []).filter((m) => m !== api); App._topModal = App._modals[App._modals.length - 1]; document.removeEventListener('keydown', onKey, true); if (prevFocus && prevFocus.focus) prevFocus.focus(); onClose && onClose(result); };
     const onKey = (e) => { if (e.key === 'Escape' && !locked && back.isConnected && App._topModal === api) { e.stopPropagation(); close(); } };
     const footer = h('div', { class: 'modal-f' });
+    const hint = h('span', { class: 'modal-hint' }); footer.append(hint);
     const btns = actions.map((a) => {
       const b = h('button', { class: 'btn ' + (a.primary ? 'primary' : a.danger ? 'danger' : a.ghost ? 'ghost' : ''), type: 'button' }, a.icon && ic(a.icon), a.label);
       b.addEventListener('click', async () => {
@@ -257,7 +268,7 @@
     const back = h('div', { class: 'modal-back', onmousedown: (e) => { if (e.target === back && !locked) close(); } }, box);
     document.body.append(back);
     document.addEventListener('keydown', onKey, true);
-    Object.assign(api, { el: box, close, btns, setLocked: (v) => { locked = v; } });
+    Object.assign(api, { el: box, close, btns, hint, setLocked: (v) => { locked = v; } });
     (App._modals = App._modals || []).push(api); App._topModal = api;
     const first = box.querySelector('input,textarea,select');
     if (first) setTimeout(() => first.focus(), 30);

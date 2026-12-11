@@ -12,7 +12,7 @@ Needs [Node.js](https://nodejs.org) 18+ (no `npm install` — there are no depen
 - **Windows:** double-click `start.bat`
 - **Mac / Linux:** `./start.command` (or `node server.js`)
 
-Then open http://localhost:3000. Change the port with `PORT=4000 node server.js`.
+Then open http://localhost:47821. Change the port with `PORT=4000 node server.js`.
 
 ## Where things live
 Everything is in the data folder (`data/` next to the server when run from source, `%APPDATA%\Campus Catalog\data` for the .exe; movable in Settings): `db.json` (courses, text, progress, settings) and `media/` (videos, thumbnails, covers).
@@ -21,6 +21,9 @@ Copy that folder to back up or move to another machine. Delete it to start from 
 ## Quick tour
 - **Edit mode** (switch in the left rail) reveals every editing control: add/rename/reorder/delete sections and lessons (drag cards, or use the ⋯ menus), edit lesson text, swap videos and thumbnails, edit homework.
 - **Import videos** (course page, edit mode): drop videos + `.txt` notes, or a whole folder. Campus Catalog groups them into sections from folders or names like `Week 1 - Intro.mp4` / `1.2 Intro.mp4`, pairs each `.txt` with its video, and shows an editable preview before uploading. "Suggest with AI" can name sections/titles.
+- **Downloads**: in edit mode, add a **Download / file** block to any lesson or assignment (zip, PDF, anything except web pages/scripts). Viewers get a download card.
+- **Completion**: tick the circle on any lesson (cards, rows, the outline, or the bar under a lesson). Each course shows its own completion %.
+- **Course style**: pick Circle, Skool or SOM per course (Course settings, or when importing). Styles are approximations of those platforms' layouts.
 - **Auto-organize** regroups lessons you already have (with undo).
 - **Links**: a URL on its own line in a text note becomes a link block; flip **Embed** to show YouTube/Vimeo/Loom/Google Drive/images/video files inline.
 - **AI**: Settings → pick Ollama / LM Studio / any OpenAI-compatible server, hit *Connect & list models*. Homework → write your answer → *Get AI feedback*. Add private grading notes per assignment in edit mode.

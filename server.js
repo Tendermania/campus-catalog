@@ -18,7 +18,8 @@ const { execFile } = require('child_process');
 const sea = (() => { try { const m = require('node:sea'); return m.isSea() ? m : null; } catch { return null; } })();
 const APP_NAME = 'Campus Catalog';
 const PORT_FIXED = !!process.env.PORT;
-const PORT0 = +process.env.PORT || 3000;
+// An unusual default port, so Campus Catalog never collides with other local tools (many use 3000/5173/8080).
+const PORT0 = +process.env.PORT || 47821;
 const HOST = process.env.HOST || '127.0.0.1';
 const ROOT = __dirname;
 const PUB = path.join(ROOT, 'public');
@@ -51,7 +52,10 @@ const MIME = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif',
 };
 const UPLOADABLE = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv', 'mp3', 'm4a', 'wav', 'ogg', 'jpg', 'jpeg', 'png', 'webp', 'gif', 'avif']);
-const MEDIA_RE = /^[a-f0-9]{16}\.[a-z0-9]{2,5}$/;
+const MEDIA_RE = /^[a-f0-9]{16}\.[a-z0-9]{1,8}$/;
+// Anything below can run script when opened in a browser, so attachments with these extensions are refused.
+const NEVER_ATTACH = new Set(['html', 'htm', 'xhtml', 'svg', 'js', 'mjs', 'css', 'xml', 'php', 'swf']);
+const INLINE = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv', 'mp3', 'm4a', 'wav', 'ogg', 'jpg', 'jpeg', 'png', 'webp', 'gif', 'avif']);
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
 const bindsLoopback = LOOPBACK.has(HOST);
@@ -109,13 +113,19 @@ function serveStatic(req, res, pathname) {
   });
 }
 
-function serveMedia(req, res, file) {
+function serveMedia(req, res, file, url) {
   if (!MEDIA_RE.test(file)) return send(res, 404, 'Not found');
   const full = path.join(MEDIA, file);
   fs.stat(full, (err, st) => {
     if (err || !st.isFile()) return send(res, 404, 'Not found');
-    const type = MIME[path.extname(file).slice(1)] || 'application/octet-stream';
-    const base = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=31536000, immutable' };
+    const ext = path.extname(file).slice(1);
+    const download = !INLINE.has(ext) || url.searchParams.has('dl');
+    const type = download && !INLINE.has(ext) ? 'application/octet-stream' : MIME[ext] || 'application/octet-stream';
+    const base = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' };
+    if (download) {
+      const nice = String(url.searchParams.get('name') || file).replace(/[\u0000-\u001f"\\/:*?<>|]+/g, '_').slice(0, 150) || file;
+      base['Content-Disposition'] = `attachment; filename="${nice.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(nice)}`;
+    }
     const range = req.headers.range;
     let start = 0, end = st.size - 1, code = 200;
     if (range) {
@@ -170,8 +180,12 @@ function storageInfo() {
 /* ---------- upload ---------- */
 function handleUpload(req, res, url) {
   const name = url.searchParams.get('name') || 'file';
-  const ext = path.extname(name).slice(1).toLowerCase();
-  if (!UPLOADABLE.has(ext)) return json(res, 400, { error: `Unsupported file type ".${ext}"` });
+  const attachment = url.searchParams.get('kind') === 'file';
+  let ext = path.extname(name).slice(1).toLowerCase();
+  if (attachment) {
+    if (!/^[a-z0-9]{1,8}$/.test(ext)) ext = 'bin';
+    if (NEVER_ATTACH.has(ext)) return json(res, 400, { error: `“.${ext}” files can’t be attached. Put them in a .zip first.` });
+  } else if (!UPLOADABLE.has(ext)) return json(res, 400, { error: `Unsupported file type ".${ext}"` });
   const file = crypto.randomBytes(8).toString('hex') + '.' + ext;
   const dest = path.join(MEDIA, file);
   const tmp = dest + '.part';
@@ -344,7 +358,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/ai/models' && req.method === 'POST') return aiModels(req, res);
     if (p === '/api/ai/chat' && req.method === 'POST') return aiChat(req, res);
-    if (p.startsWith('/media/') && (req.method === 'GET' || req.method === 'HEAD')) return serveMedia(req, res, p.slice(7));
+    if (p.startsWith('/media/') && (req.method === 'GET' || req.method === 'HEAD')) return serveMedia(req, res, p.slice(7), url);
     if (p.startsWith('/api/')) return json(res, 404, { error: 'Not found' });
     if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, p);
     send(res, 405, 'Method not allowed');

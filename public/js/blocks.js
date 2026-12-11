@@ -30,12 +30,23 @@
   }
   App.linkView = linkView;
 
+  const fileUrl = (b) => '/media/' + b.file + '?name=' + encodeURIComponent(b.name || b.file);
+  const ftype = (n) => { const e = (String(n).split('.').pop() || '').toLowerCase(); return e && e.length <= 5 && e !== String(n).toLowerCase() ? e.toUpperCase() : 'FILE'; };
+  function fileView(b) {
+    if (!b.file) return null;
+    return h('a', { class: 'link-card file-card', href: fileUrl(b), download: b.name || '' },
+      h('span', { class: 'link-ico' }, ic('paperclip')),
+      h('span', { class: 'link-txt' }, h('strong', null, b.title || b.name || 'Download'), h('small', null, [ftype(b.name), b.size ? App.fmtBytes(b.size) : ''].filter(Boolean).join(' · ') + (b.title && b.name ? ' · ' + b.name : ''))),
+      h('span', { class: 'file-dl' }, ic('download'), 'Download'));
+  }
+  App.fileView = fileView;
+
   App.renderBlocks = (blocks) => {
-    const parts = (blocks || []).map((b) => b.type === 'text' ? (b.text && b.text.trim() ? h('div', { class: 'prose', html: Fmt.render(b.text) }) : null) : linkView(b)).filter(Boolean);
+    const parts = (blocks || []).map((b) => b.type === 'text' ? (b.text && b.text.trim() ? h('div', { class: 'prose', html: Fmt.render(b.text) }) : null) : b.type === 'file' ? fileView(b) : linkView(b)).filter(Boolean);
     return h('div', { class: 'blocks' }, parts);
   };
-  App.blocksHaveContent = (blocks) => (blocks || []).some((b) => (b.type === 'text' ? b.text && b.text.trim() : b.url));
-  App.blocksToPlain = (blocks) => (blocks || []).map((b) => (b.type === 'text' ? b.text : [b.title, b.url].filter(Boolean).join(': '))).filter(Boolean).join('\n\n');
+  App.blocksHaveContent = (blocks) => (blocks || []).some((b) => (b.type === 'text' ? b.text && b.text.trim() : b.type === 'file' ? b.file : b.url));
+  App.blocksToPlain = (blocks) => (blocks || []).map((b) => (b.type === 'text' ? b.text : b.type === 'file' ? '' : [b.title, b.url].filter(Boolean).join(': '))).filter(Boolean).join('\n\n');
 
   /* ---------- edit mode ---------- */
   function wrapSel(ta, a, b = a) {
@@ -119,6 +130,35 @@
         h('div', { class: 'bed-linkrow' }, url, title, sw), hint, previewHolder);
     }
 
+    function fileBlock(b, i) {
+      const status = h('div', { class: 'file-status' });
+      const bar = h('i');
+      const title = h('input', { class: 'input', type: 'text', placeholder: 'Label (optional), e.g. Worksheet', value: b.title || '', 'aria-label': 'Label' });
+      title.addEventListener('input', () => { b.title = title.value; change(); });
+      const picker = h('input', { type: 'file', hidden: true });
+      const info = h('div', { class: 'file-info' });
+      const paint = () => {
+        info.replaceChildren();
+        if (b.file) info.append(fileView(b));
+        else if (b._up) info.append(h('div', { class: 'bar thin' }, bar), h('small', { class: 'muted' }, 'Uploading ' + (b.name || '') + '…'));
+        else info.append(h('div', { class: 'file-drop', tabindex: '0', role: 'button', onclick: () => picker.click(), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); picker.click(); } } }, ic('upload'), h('div', null, h('strong', null, 'Choose a file to attach'), h('small', { class: 'muted' }, 'A .zip works best for several files. Any size, any type except web pages & scripts.'))));
+        replace.hidden = !b.file;
+      };
+      const replace = h('button', { class: 'btn sm', type: 'button', onclick: () => picker.click() }, ic('refresh'), 'Replace file');
+      async function go(f) {
+        if (!f) return;
+        b.name = f.name; b.size = f.size; b.file = ''; b._up = true; paint();
+        try {
+          const r = await App.upload(f, { name: f.name, kind: 'file', onProgress: (p) => { bar.style.width = Math.round(p * 100) + '%'; } });
+          b.file = r.file; b.name = f.name; b.size = f.size;
+        } catch (e) { if (e.message !== 'Cancelled') App.toast(e.message, { type: 'error' }); b.name = ''; b.size = 0; }
+        b._up = false; paint(); change();
+      }
+      picker.addEventListener('change', () => { go(picker.files[0]); picker.value = ''; });
+      paint();
+      return h('div', { class: 'bblock', 'data-id': b.id }, head('Download', 'paperclip', i, null), h('div', { class: 'bed-linkrow file-row' }, title, replace), info, picker);
+    }
+
     function head(name, icon, i, mid) {
       const n = owner.blocks.length;
       return h('div', { class: 'bed-head' },
@@ -132,11 +172,12 @@
     function render() {
       root.replaceChildren();
       root.append(h('div', { class: 'bed-label' }, label));
-      if (!owner.blocks.length) root.append(h('p', { class: 'muted bed-empty' }, 'Nothing here yet. Add some text or a link below.'));
-      owner.blocks.forEach((b, i) => root.append(b.type === 'text' ? textBlock(b, i) : linkBlock(b, i)));
+      if (!owner.blocks.length) root.append(h('p', { class: 'muted bed-empty' }, 'Nothing here yet. Add text, a link, or a downloadable file below.'));
+      owner.blocks.forEach((b, i) => root.append(b.type === 'text' ? textBlock(b, i) : b.type === 'file' ? fileBlock(b, i) : linkBlock(b, i)));
       root.append(h('div', { class: 'bed-add' },
         h('button', { class: 'btn sm', type: 'button', onclick: () => { owner.blocks.push({ id: App.uid('b_'), type: 'text', text: '' }); change(); render(); const t = root.querySelectorAll('.bed-ta'); t[t.length - 1].focus(); } }, ic('plus'), 'Text'),
-        h('button', { class: 'btn sm', type: 'button', onclick: () => { owner.blocks.push({ id: App.uid('b_'), type: 'link', url: '', title: '', embed: false }); change(); render(); const t = root.querySelectorAll('.bed-linkrow input[type=url]'); t[t.length - 1].focus(); } }, ic('link'), 'Link / embed')));
+        h('button', { class: 'btn sm', type: 'button', onclick: () => { owner.blocks.push({ id: App.uid('b_'), type: 'link', url: '', title: '', embed: false }); change(); render(); const t = root.querySelectorAll('.bed-linkrow input[type=url]'); t[t.length - 1].focus(); } }, ic('link'), 'Link / embed'),
+        h('button', { class: 'btn sm', type: 'button', onclick: () => { owner.blocks.push({ id: App.uid('b_'), type: 'file', file: '', name: '', size: 0, title: '' }); change(); render(); const t = root.querySelectorAll('.file-drop'); t.length && t[t.length - 1].focus(); } }, ic('paperclip'), 'Download / file')));
     }
     render();
     return root;

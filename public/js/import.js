@@ -102,8 +102,8 @@
     const course = courseId ? App.course(courseId) : null;
     const targetSection = course && sectionId ? course.sections.find((s) => s.id === sectionId) : null;
     const flat = !!targetSection;
-    const st = { provided: [], plan: [], mode: 'auto', n: 8, smart: true, courseTitle: '', ignored: 0, busy: false, textsOpen: false, root: '' };
-    let body, modal;
+    const st = { provided: [], plan: [], mode: 'auto', n: 8, smart: true, courseTitle: '', layout: '', ignored: 0, busy: false, textsOpen: false, root: '' };
+    let body, modal, nameInput = null;
 
     const videos = () => st.provided.filter((e) => e.isVideo);
     const texts = () => st.provided.filter((e) => !e.isVideo);
@@ -243,7 +243,13 @@
       body.append(dropzone(true));
       if (st.ignored) body.append(h('p', { class: 'muted small' }, `${App.plural(st.ignored, 'file')} skipped (not a video or text file).`));
       const opts = h('div', { class: 'imp-opts' });
-      if (!course) opts.append(h('label', { class: 'field' }, h('span', null, 'Course name'), h('input', { class: 'input', placeholder: 'e.g. Freelance Framework', value: st.courseTitle, oninput: (e) => { st.courseTitle = e.target.value; syncButtons(); } })));
+      if (!course) {
+        if (!st.courseTitle && st.root && !st.nameTouched) st.courseTitle = cleanTitle(st.root);
+        opts.append(h('label', { class: 'field' }, h('span', null, 'Course name ', h('em', { class: 'req' }, '(required)')),
+          nameInput = h('input', { class: 'input', placeholder: 'e.g. Freelance Framework', value: st.courseTitle, oninput: (e) => { st.courseTitle = e.target.value; st.nameTouched = true; e.target.classList.remove('invalid'); syncButtons(); } })));
+      }
+      if (!course) opts.append(h('label', { class: 'field' }, h('span', null, 'Course style'),
+        h('select', { class: 'input', onchange: (e) => { st.layout = e.target.value; } }, ...Object.entries(App.LAYOUTS).map(([k, v]) => h('option', { value: k, selected: (st.layout || App.db.settings.layout) === k || undefined }, v.name)))));
       else opts.append(h('div', { class: 'field' }, h('span', null, 'Adding to'), h('div', { class: 'static' }, course.title + (targetSection ? ' › ' + targetSection.title : ''))));
       if (!flat) {
         opts.append(h('label', { class: 'field' }, h('span', null, 'Organize into sections'),
@@ -263,7 +269,8 @@
     function syncButtons() {
       const n = lessonRows().length, b = modal.btns[1];
       b.lastChild.textContent = n ? `Import ${App.plural(n, 'lesson')}` : 'Import';
-      b.disabled = !n || (!course && !st.courseTitle.trim());
+      b.disabled = !n;   // never disabled for a missing name: clicking explains what to fill in instead
+      if (modal.hint) modal.hint.textContent = !n ? '' : (!course && !st.courseTitle.trim()) ? 'Give the course a name above, then click Import.' : 'Everything above can still be edited. Nothing uploads until you click Import.';
     }
 
     body = h('div', { class: 'imp' });
@@ -271,7 +278,7 @@
       title: flat ? `Add lessons to “${targetSection.title}”` : course ? 'Import videos' : 'Create a course from videos',
       subtitle: 'Upload videos and notes, and Campus Catalog builds the structure for you. You can fine-tune everything before importing.',
       wide: true, className: 'imp-modal', body,
-      actions: [{ label: 'Cancel', ghost: true }, { label: 'Import', primary: true, icon: 'upload', onClick: () => { startImport(); } }],
+      actions: [{ label: 'Cancel', ghost: true }, { label: 'Import', primary: true, icon: 'upload', onClick: () => { return startImport(); } }],
     });
     // whole-dialog drop target
     modal.el.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); modal.el.classList.add('dz-over'); } });
@@ -285,8 +292,13 @@
       return raw ? Fmt.toBlocks(raw, { smart: st.smart, title }) : [];
     }
     function startImport() {
+      if (!course && !st.courseTitle.trim()) {
+        if (nameInput) { nameInput.classList.add('invalid'); nameInput.scrollIntoView({ block: 'center', behavior: 'smooth' }); nameInput.focus(); }
+        App.toast('Type a course name first, then click Import.', { type: 'error' });
+        return false;
+      }
       let c = course;
-      if (!c) c = App.newCourse({ title: st.courseTitle.trim(), hue: [255, 200, 160, 20, 330, 45, 280][App.db.courses.length % 7] });
+      if (!c) c = App.newCourse({ layout: st.layout, title: st.courseTitle.trim(), hue: [255, 200, 160, 20, 330, 45, 280][App.db.courses.length % 7] });
       const jobs = [];
       let cur = targetSection || null;
       const created = [];
