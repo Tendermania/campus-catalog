@@ -2,7 +2,11 @@
 
 A self-hosted course platform for your own videos: sections → lessons (video + notes), homework with AI feedback, multiple courses.
 
-## Run it
+## Windows .exe (no install)
+`Campus Catalog.exe` is a single self-contained file: double-click it, your browser opens, keep the black window open while you use it (close it to quit). Your data is stored in `%APPDATA%\Campus Catalog\data` and can be moved any time in **Settings → Data & storage**.
+Build it yourself: `node tools/build-exe.js` (see the header of that file for the one-time setup).
+
+## Run it from source
 Needs [Node.js](https://nodejs.org) 18+ (no `npm install` — there are no dependencies).
 
 - **Windows:** double-click `start.bat`
@@ -11,7 +15,7 @@ Needs [Node.js](https://nodejs.org) 18+ (no `npm install` — there are no depen
 Then open http://localhost:3000. Change the port with `PORT=4000 node server.js`.
 
 ## Where things live
-Everything is in `data/` next to the server: `db.json` (courses, text, progress, settings) and `media/` (videos, thumbnails, covers).
+Everything is in the data folder (`data/` next to the server when run from source, `%APPDATA%\Campus Catalog\data` for the .exe; movable in Settings): `db.json` (courses, text, progress, settings) and `media/` (videos, thumbnails, covers).
 Copy that folder to back up or move to another machine. Delete it to start from a blank slate.
 
 ## Quick tour

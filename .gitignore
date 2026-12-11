@@ -2,3 +2,6 @@
 data/
 node_modules/
 *.zip
+node_modules/
+dist/
+build/sea-prep.blob

@@ -97,9 +97,42 @@
         location.reload();
       } catch (err) { App.toast(err.message, { type: 'error' }); }
     } });
+    /* data location */
+    const loc = h('div', { class: 'static loc' }, 'Loading…');
+    fetch('/api/data-location').then((r) => r.json()).then((j) => { loc.textContent = j.dir; loc.title = j.dir; }).catch(() => { loc.textContent = 'Unknown'; });
+    const pickFolder = async (label) => {
+      const r = await (await fetch('/api/browse-folder', { method: 'POST' })).json();
+      if (r.path) return r.path;
+      if (r.cancelled) return null;
+      return App.prompt(label, { label: 'Full path of the folder', placeholder: 'D:\\Campus Catalog' });
+    };
+    const send = async (body) => {
+      const busy = App.modal({ title: body.mode === 'move' ? 'Moving your data…' : 'Switching data folder…', locked: true, body: h('div', { class: 'row' }, h('span', { class: 'spin lg' }), h('span', { class: 'muted' }, 'Copying videos can take a while for big libraries. Please keep this window open.')) });
+      try {
+        const r = await fetch('/api/data-location', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        const j = await r.json();
+        busy.close();
+        if (!r.ok) throw new Error(j.error || 'That didn’t work.');
+        App.toast('Data folder updated.', { type: 'success' });
+        setTimeout(() => location.reload(), 600);
+      } catch (e) { busy.close(); App.toast(e.message, { type: 'error', ms: 8000 }); }
+    };
+    const moveData = async () => {
+      const p = await pickFolder('Move data to…'); if (!p) return;
+      let del = false;
+      App.modal({ title: 'Move your data here?', body: h('div', { class: 'stack', style: { marginTop: 0 } },
+        h('p', { class: 'muted', style: { margin: 0 } }, 'Everything (courses, notes, progress and all videos) will be copied to:'), h('code', { style: { wordBreak: 'break-all' } }, p.replace(/[\\/]+$/, '') + '\\Campus Catalog Data'),
+        h('label', { class: 'switch' }, h('input', { type: 'checkbox', onchange: (e) => { del = e.target.checked; } }), h('i'), h('span', null, 'Delete the old copy afterwards'))),
+        actions: [{ label: 'Cancel', ghost: true }, { label: 'Move data', primary: true, onClick: () => { send({ mode: 'move', path: p, deleteOld: del }); } }] });
+    };
+    const useData = async () => { const p = await pickFolder('Use existing data folder'); if (p) send({ mode: 'use', path: p }); };
+    const locBox = h('div', { class: 'field' }, h('span', null, 'Data folder location'), loc,
+      h('div', { class: 'row wrap', style: { marginTop: '6px' } }, h('button', { class: 'btn', onclick: moveData }, ic('folder'), 'Move data folder…'), h('button', { class: 'btn', onclick: useData }, ic('refresh'), 'Use existing data folder…')),
+      h('small', { class: 'muted' }, '“Use existing” switches to a folder that already holds your data (it contains db.json) — handy after reinstalling or moving to a new PC.'));
+
     const dataCard = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Data & storage')),
-      h('p', { class: 'muted' }, 'Everything lives in the ', h('code', null, 'data/'), ' folder next to the server: ', h('code', null, 'db.json'), ' (courses, text, progress, settings) and ', h('code', null, 'media/'), ' (videos and images). Copy that folder to back up or move to another computer.'),
-      storage, h('div', { class: 'row wrap' }, h('button', { class: 'btn', onclick: () => App.download(`campus-catalog-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(App.db, (k, v) => (k[0] === '_' ? undefined : v), 2)) }, ic('download'), 'Download backup (no videos)'), h('button', { class: 'btn', onclick: () => imp.click() }, ic('upload'), 'Restore from backup'), imp, cleanBtn));
+      h('p', { class: 'muted' }, 'Everything lives in one data folder: ', h('code', null, 'db.json'), ' (courses, text, progress, settings) and ', h('code', null, 'media/'), ' (videos and images). Copy that folder to back up.'),
+      locBox, storage, h('div', { class: 'row wrap' }, h('button', { class: 'btn', onclick: () => App.download(`campus-catalog-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(App.db, (k, v) => (k[0] === '_' ? undefined : v), 2)) }, ic('download'), 'Download backup (no videos)'), h('button', { class: 'btn', onclick: () => imp.click() }, ic('upload'), 'Restore from backup'), imp, cleanBtn));
 
     return h('div', { class: 'page narrow' }, App.pageHead('Settings', 'Connect your AI and tweak how Campus Catalog looks and behaves.'), aiCard, lookCard, dataCard);
   };

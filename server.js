@@ -8,18 +8,40 @@
 'use strict';
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { Readable } = require('stream');
+const { execFile } = require('child_process');
 
-const PORT = +process.env.PORT || 3000;
+// When packaged as a single .exe (Node "single executable"), the web app is embedded as assets.
+const sea = (() => { try { const m = require('node:sea'); return m.isSea() ? m : null; } catch { return null; } })();
+const APP_NAME = 'Campus Catalog';
+const PORT_FIXED = !!process.env.PORT;
+const PORT0 = +process.env.PORT || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
 const ROOT = __dirname;
 const PUB = path.join(ROOT, 'public');
-const DATA = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
-const MEDIA = path.join(DATA, 'media');
-const DB = path.join(DATA, 'db.json');
-fs.mkdirSync(MEDIA, { recursive: true });
+
+// Settings that live outside the data folder (so the data folder can be moved): %APPDATA%\Campus Catalog\config.json
+function configDir() {
+  if (process.env.CAMPUS_CONFIG_DIR) return path.resolve(process.env.CAMPUS_CONFIG_DIR);
+  if (process.platform === 'win32') return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), APP_NAME);
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', APP_NAME);
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'campus-catalog');
+}
+const CONFIG = path.join(configDir(), 'config.json');
+const readConfig = () => { try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { return {}; } };
+const writeConfig = (c) => { fs.mkdirSync(path.dirname(CONFIG), { recursive: true }); fs.writeFileSync(CONFIG, JSON.stringify(c, null, 2)); };
+const defaultData = () => (sea ? path.join(configDir(), 'data') : path.join(ROOT, 'data'));
+
+let DATA, MEDIA, DB;
+function setData(dir) {
+  fs.mkdirSync(path.join(dir, 'media'), { recursive: true });
+  DATA = dir; MEDIA = path.join(dir, 'media'); DB = path.join(dir, 'db.json');
+}
+try { setData(process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : (readConfig().dataDir || defaultData())); }
+catch (e) { console.error(`Couldn't open the saved data folder (${e.message}). Using the default location instead.`); setData(defaultData()); }
 
 const MIME = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
@@ -68,6 +90,14 @@ function readBody(req, limit = 60 * 1024 * 1024) {
 function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname);
   if (rel === '/' || rel === '') rel = '/index.html';
+  if (sea) {
+    if (rel.includes('..')) return send(res, 403, 'Forbidden');
+    let buf;
+    try { buf = Buffer.from(sea.getAsset('public' + rel)); } catch { return send(res, 404, 'Not found'); }
+    const ext = path.extname(rel).slice(1).toLowerCase();
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'Content-Length': buf.length });
+    return req.method === 'HEAD' ? res.end() : res.end(buf);
+  }
   const full = path.normalize(path.join(PUB, rel));
   if (!full.startsWith(PUB + path.sep)) return send(res, 403, 'Forbidden');
   fs.stat(full, (err, st) => {
@@ -231,6 +261,56 @@ async function aiChat(req, res) {
   }
 }
 
+/* ---------- data folder location ---------- */
+function browseFolder() {
+  return new Promise((resolve) => {
+    let cmd, args;
+    if (process.platform === 'win32') {
+      cmd = 'powershell.exe';
+      args = ['-NoProfile', '-STA', '-Command', "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = 'Choose a folder'; $f.ShowNewFolderButton = $true; if ($f.ShowDialog() -eq 'OK') { [Console]::Out.Write($f.SelectedPath) }"];
+    } else if (process.platform === 'darwin') {
+      cmd = 'osascript'; args = ['-e', 'POSIX path of (choose folder)'];
+    } else { cmd = 'zenity'; args = ['--file-selection', '--directory']; }
+    execFile(cmd, args, { timeout: 5 * 60 * 1000 }, (err, out) => {
+      if (err && err.code === 'ENOENT') return resolve({ unsupported: true });
+      const p = String(out || '').trim();
+      resolve(p ? { path: p } : { cancelled: true });
+    });
+  });
+}
+
+const inside = (child, parent) => { const r = path.relative(parent, child); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+
+async function changeDataLocation(req, res) {
+  const body = JSON.parse((await readBody(req, 1e6)).toString() || '{}');
+  const picked = String(body.path || '').trim();
+  if (!picked || !path.isAbsolute(picked)) return json(res, 400, { error: 'Please choose a full folder path, like D:\\Campus Catalog.' });
+  const old = DATA;
+  if (body.mode === 'use') {
+    let dir = [picked, path.join(picked, 'data')].find((d) => fs.existsSync(path.join(d, 'db.json')));
+    if (!dir) return json(res, 400, { error: 'No Campus Catalog data (db.json) found in that folder.' });
+    if (path.resolve(dir) === path.resolve(old)) return json(res, 200, { dir });
+    setData(dir); writeConfig({ ...readConfig(), dataDir: dir });
+    return json(res, 200, { dir });
+  }
+  // move: copy everything into "<picked>/Campus Catalog Data", then switch
+  const target = path.basename(picked) === 'Campus Catalog Data' ? picked : path.join(picked, 'Campus Catalog Data');
+  if (inside(target, old) || inside(old, target)) return json(res, 400, { error: 'Pick a folder that isn’t inside the current data folder.' });
+  if (fs.existsSync(path.join(target, 'db.json'))) return json(res, 400, { error: 'That folder already contains Campus Catalog data. Use “Use existing data folder” instead.' });
+  await fs.promises.mkdir(path.join(target, 'media'), { recursive: true });
+  for (const name of fs.readdirSync(old)) {
+    if (name.endsWith('.tmp') || name.endsWith('.part')) continue;
+    await fs.promises.cp(path.join(old, name), path.join(target, name), { recursive: true });
+  }
+  if (!fs.existsSync(path.join(target, 'db.json')) && fs.existsSync(path.join(old, 'db.json'))) throw new Error('Copy failed — your data was not moved.');
+  setData(target); writeConfig({ ...readConfig(), dataDir: target });
+  if (body.deleteOld) {
+    for (const name of fs.readdirSync(old)) { try { fs.rmSync(path.join(old, name), { recursive: true, force: true }); } catch {} }
+    try { fs.rmdirSync(old); } catch {}
+  }
+  json(res, 200, { dir: target });
+}
+
 /* ---------- router ---------- */
 const server = http.createServer(async (req, res) => {
   try {
@@ -251,6 +331,10 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ok: true });
       }
     }
+    if (p === '/api/ping') return json(res, 200, { app: 'campus-catalog' });
+    if (p === '/api/data-location' && req.method === 'GET') return json(res, 200, { dir: DATA, defaultDir: defaultData(), custom: !!readConfig().dataDir });
+    if (p === '/api/data-location' && req.method === 'POST') return changeDataLocation(req, res).catch((e) => json(res, 500, { error: e.message }));
+    if (p === '/api/browse-folder' && req.method === 'POST') return json(res, 200, await browseFolder());
     if (p === '/api/upload' && req.method === 'POST') return handleUpload(req, res, url);
     if (p === '/api/storage' && req.method === 'GET') { const s = storageInfo(); return json(res, 200, { total: s.total, count: s.count, unusedBytes: s.unusedBytes, unusedCount: s.unused.length }); }
     if (p === '/api/cleanup' && req.method === 'POST') {
@@ -275,7 +359,35 @@ server.requestTimeout = 0;
 server.timeout = 0;
 server.keepAliveTimeout = 30_000;
 
-server.listen(PORT, HOST, () => {
-  const shown = HOST === '0.0.0.0' ? 'localhost' : HOST;
-  console.log(`\n  Campus Catalog is running →  http://${shown}:${PORT}\n  Data folder:        ${DATA}\n`);
-});
+function openBrowser(url) {
+  const [cmd, args] = process.platform === 'win32' ? ['cmd', ['/c', 'start', '""', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  try { execFile(cmd, args, { windowsHide: true }, () => {}); } catch {}
+}
+async function isCampus(port) {
+  try { const r = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(1500) }); return (await r.json()).app === 'campus-catalog'; } catch { return false; }
+}
+function start(port, tries = 0) {
+  const onError = async (e) => {
+    server.off('error', onError);
+    if (e.code === 'EADDRINUSE') {
+      if (await isCampus(port)) { // already open: just bring the app up in the browser
+        console.log(`${APP_NAME} is already running — opening it.`);
+        if (sea || process.env.OPEN_BROWSER) openBrowser(`http://localhost:${port}`);
+        return setTimeout(() => process.exit(0), 600);
+      }
+      if (!PORT_FIXED && tries < 15) return start(port + 1, tries + 1);
+    }
+    console.error(`Couldn't start: ${e.message}`);
+    setTimeout(() => process.exit(1), 4000);
+  };
+  server.once('error', onError);
+  server.listen(port, HOST, () => {
+    server.off('error', onError);
+    const shown = HOST === '0.0.0.0' ? 'localhost' : HOST === '127.0.0.1' ? 'localhost' : HOST;
+    const url = `http://${shown}:${port}`;
+    process.title = APP_NAME;
+    console.log(`\n  ${APP_NAME} is running →  ${url}\n  Data folder: ${DATA}\n\n  Keep this window open while you use it. Close it to quit.\n`);
+    if (sea || process.env.OPEN_BROWSER) openBrowser(url);
+  });
+}
+start(PORT0);

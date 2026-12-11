@@ -1,0 +1,17 @@
+{
+ "main": "/home/user/campus/server.js",
+ "output": "/home/user/campus/build/sea-prep.blob",
+ "disableExperimentalSEAWarning": true,
+ "assets": {
+  "public/css/app.css": "/home/user/campus/public/css/app.css",
+  "public/index.html": "/home/user/campus/public/index.html",
+  "public/js/blocks.js": "/home/user/campus/public/js/blocks.js",
+  "public/js/core.js": "/home/user/campus/public/js/core.js",
+  "public/js/format.js": "/home/user/campus/public/js/format.js",
+  "public/js/homework.js": "/home/user/campus/public/js/homework.js",
+  "public/js/import.js": "/home/user/campus/public/js/import.js",
+  "public/js/lessons.js": "/home/user/campus/public/js/lessons.js",
+  "public/js/main.js": "/home/user/campus/public/js/main.js",
+  "public/js/settings.js": "/home/user/campus/public/js/settings.js"
+ }
+}
