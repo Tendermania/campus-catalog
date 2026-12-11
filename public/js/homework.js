@@ -14,16 +14,127 @@
   }
   const newHw = (c, title) => { const hw = { id: App.uid('h_'), title, cover: { hue: null, image: null }, blocks: [], rubric: '', answer: '', feedback: [], done: false, updatedAt: Date.now() }; c.homework.push(hw); App.save(); return hw; };
 
+
+  /* ---------- generate homework from the course content (AI) ---------- */
+  const PER_LESSON_CHARS = 2400, PER_REQUEST_CHARS = 14000;
+  const STYLES = {
+    mixed: ['Mixed', 'A few reflection questions plus one practical task.'],
+    practical: ['Practical tasks', 'Hands-on actions the student does and reports back on.'],
+    reflect: ['Reflection questions', 'Short-answer questions that test understanding.'],
+    quiz: ['Short quiz', 'Eight to ten quick questions, no answer key shown to the student.'],
+  };
+  App.openHwGen = (c) => {
+    const lessons = c.sections.flatMap((s) => s.lessons.map((l) => ({ s, l, text: App.blocksToPlain(l.blocks).trim() })));
+    if (!lessons.length) { App.toast('Add some lessons first. Homework is generated from them.', { type: 'error' }); return; }
+    const pick = new Set(lessons.map((x) => x.l.id));
+    const st = { per: 'section', style: 'mixed', extra: '', results: null, busy: false };
+    const body = h('div', { class: 'hg' });
+    let modal, abort = null;
+
+    const groups = () => {
+      const chosen = lessons.filter((x) => pick.has(x.l.id));
+      if (st.per === 'course') return chosen.length ? [{ title: c.title, items: chosen }] : [];
+      if (st.per === 'lesson') return chosen.map((x) => ({ title: x.l.title, items: [x] }));
+      const m = new Map(); chosen.forEach((x) => { if (!m.has(x.s.id)) m.set(x.s.id, { title: x.s.title, items: [] }); m.get(x.s.id).items.push(x); });
+      return [...m.values()];
+    };
+    const material = (g) => {
+      let left = PER_REQUEST_CHARS; const each = Math.max(400, Math.min(PER_LESSON_CHARS, Math.floor(PER_REQUEST_CHARS / g.items.length)));
+      return g.items.map((x, i) => { const t = x.text.length > each ? x.text.slice(0, each) + ' …' : x.text; const out = `### Lesson ${i + 1}: ${x.l.title}\n${t || '(no written notes, title only)'}`; left -= out.length; return left > -2000 ? out : `### Lesson ${i + 1}: ${x.l.title}`; }).join('\n\n');
+    };
+    async function generate() {
+      const gs = groups();
+      if (!gs.length) { App.toast('Tick at least one lesson first.', { type: 'error' }); return; }
+      if (!App.ai.ready()) { App.toast('Connect your AI in Settings first (pick a model).', { type: 'error' }); return; }
+      st.busy = true; st.results = []; paint();
+      const existing = c.homework.map((x) => x.title).join('; ');
+      try {
+        for (let i = 0; i < gs.length; i++) {
+          st.progress = `Writing ${i + 1} of ${gs.length}: ${gs[i].title}`; paintProgress();
+          const j = await App.ai.json([
+            { role: 'system', content: 'You write homework assignments for an online course. Reply with ONLY a JSON object, no prose and no code fences. Keys: "title" (short), "instructions" (markdown: use ## headings, - bullet lists, **bold**; address the student as "you"), "rubric" (private grading notes for a coach: what a strong answer contains, common mistakes). Base everything strictly on the course material given. Never invent facts that are not in it.' },
+            { role: 'user', content: `Course: ${c.title}\n${c.description ? 'About: ' + c.description + '\n' : ''}Write ONE homework assignment for: "${gs[i].title}".\nStyle: ${STYLES[st.style][0]}. ${STYLES[st.style][1]}\n${st.extra.trim() ? 'Extra instructions from the course owner: ' + st.extra.trim() + '\n' : ''}${existing ? 'Existing assignments (do not duplicate): ' + existing + '\n' : ''}\nCourse material (lesson titles and written notes; the videos themselves are not available):\n\n${material(gs[i])}` },
+          ]);
+          const instr = String(j.instructions || '').trim();
+          if (!instr) throw new Error('The AI returned an assignment with no instructions. Try again.');
+          st.results.push({ id: App.uid('g_'), title: String(j.title || 'Homework: ' + gs[i].title).trim().slice(0, 120), text: instr, rubric: String(j.rubric || '').trim(), keep: true });
+        }
+      } catch (e) { App.toast(e.message, { type: 'error' }); if (!st.results.length) st.results = null; }
+      st.busy = false; paint();
+    }
+
+    function paintProgress() { const p = body.querySelector('.hg-prog'); if (p) p.lastChild.textContent = st.progress || 'Working…'; }
+    function paint() {
+      body.replaceChildren();
+      modal.btns[1].disabled = false;
+      if (st.busy) {
+        body.append(h('div', { class: 'hg-prog' }, h('span', { class: 'spin lg' }), h('span', null, st.progress || 'Working…')), h('p', { class: 'muted small' }, 'Local models can take a minute per assignment. Keep this window open.'));
+        modal.btns[1].lastChild.textContent = 'Working…'; modal.btns[1].disabled = true; modal.hint.textContent = ''; return;
+      }
+      if (st.results) {
+        modal.btns[1].lastChild.textContent = 'Add to homework';
+        body.append(h('p', { class: 'muted' }, 'Review what the AI wrote. Edit anything, or untick the ones you don’t want.'),
+          ...st.results.map((r) => h('div', { class: 'hg-res' + (r.keep ? '' : ' off') },
+            h('div', { class: 'hg-res-h' }, h('input', { type: 'checkbox', checked: r.keep || undefined, 'aria-label': 'Keep this assignment', onchange: (e) => { r.keep = e.target.checked; paint(); } }), h('input', { class: 'input', value: r.title, 'aria-label': 'Title', oninput: (e) => { r.title = e.target.value; } })),
+            (() => { const ta = h('textarea', { class: 'input hg-ta', rows: 8, 'aria-label': 'Instructions', oninput: (e) => { r.text = e.target.value; } }, r.text); ta.value = r.text; return ta; })(),
+            r.rubric ? h('details', { class: 'hg-rub' }, h('summary', null, 'Private grading notes (used when the AI reviews answers)'), (() => { const ta = h('textarea', { class: 'input hg-ta', rows: 4, oninput: (e) => { r.rubric = e.target.value; } }, r.rubric); ta.value = r.rubric; return ta; })()) : null)),
+          h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { st.results = null; paint(); } }, ic('arrow-left'), 'Back to options'));
+        modal.hint.textContent = `${st.results.filter((r) => r.keep).length} of ${st.results.length} will be added`; return;
+      }
+      modal.btns[1].lastChild.textContent = 'Generate';
+      const noNotes = lessons.filter((x) => pick.has(x.l.id) && !x.text).length;
+      const list = h('div', { class: 'mv-list' });
+      c.sections.forEach((sec) => {
+        if (!sec.lessons.length) return;
+        const ids = sec.lessons.map((l) => l.id);
+        const all = ids.every((id) => pick.has(id)), some = ids.some((id) => pick.has(id));
+        const hd = h('label', { class: 'mv-sec' }, h('input', { type: 'checkbox', checked: all || undefined, onchange: (e) => { ids.forEach((id) => e.target.checked ? pick.add(id) : pick.delete(id)); paint(); } }), h('strong', null, sec.title), h('small', { class: 'muted' }, App.plural(ids.length, 'lesson')));
+        hd.querySelector('input').indeterminate = !all && some; list.append(hd);
+        sec.lessons.forEach((l) => { const x = lessons.find((y) => y.l === l); list.append(h('label', { class: 'mv-les' + (pick.has(l.id) ? ' on' : '') }, h('input', { type: 'checkbox', checked: pick.has(l.id) || undefined, onchange: (e) => { e.target.checked ? pick.add(l.id) : pick.delete(l.id); paint(); } }), ic(l.video ? 'video' : 'file-text'), h('span', { class: 'mv-t' }, l.title || 'Untitled'), x.text ? null : h('small', { class: 'muted' }, 'no notes'))); });
+      });
+      const n = groups().length;
+      body.append(
+        !App.ai.ready() ? h('div', { class: 'note warn' }, ic('alert'), h('span', null, 'Your AI isn’t connected yet. ', h('a', { href: '#/settings', onclick: () => modal.close() }, 'Open Settings'), ' and pick a model first.')) : null,
+        h('div', { class: 'hg-cols' },
+          h('div', null, h('div', { class: 'bed-label' }, 'Base it on'), list),
+          h('div', { class: 'mv-dest' },
+            h('label', { class: 'field' }, h('span', null, 'How many assignments'), h('select', { class: 'input', onchange: (e) => { st.per = e.target.value; paint(); } },
+              h('option', { value: 'section', selected: st.per === 'section' || undefined }, 'One per ' + App.layoutOf(c).section.toLowerCase()), h('option', { value: 'lesson', selected: st.per === 'lesson' || undefined }, 'One per lesson'), h('option', { value: 'course', selected: st.per === 'course' || undefined }, 'One for everything selected'))),
+            h('label', { class: 'field' }, h('span', null, 'Style'), h('select', { class: 'input', onchange: (e) => { st.style = e.target.value; paint(); } }, ...Object.entries(STYLES).map(([k, v]) => h('option', { value: k, selected: st.style === k || undefined }, v[0])))),
+            h('small', { class: 'muted' }, STYLES[st.style][1]),
+            h('label', { class: 'field' }, h('span', null, 'Anything else? (optional)'), h('textarea', { class: 'input', rows: 3, placeholder: 'e.g. Make them about 20 minutes each. Focus on outreach.', oninput: (e) => { st.extra = e.target.value; } }, st.extra)))),
+        noNotes ? h('p', { class: 'muted small' }, ic('info'), ` ${App.plural(noNotes, 'selected lesson')} ${noNotes === 1 ? 'has' : 'have'} no written notes. The AI only sees what’s written, not what’s said in the videos, so it will go by the title alone for ${noNotes === 1 ? 'that one' : 'those'}.`) : null);
+      body.querySelector('.hg-cols textarea') && (body.querySelector('.hg-cols textarea').value = st.extra);
+      modal.hint.textContent = n ? `Will write ${App.plural(n, 'assignment')}` : 'Tick the lessons to base it on.';
+    }
+
+    body.className = 'hg';
+    modal = App.modal({ title: 'Generate homework with AI', subtitle: 'Written from your lessons’ titles and notes. You review everything before it’s added.', wide: true, className: 'hg-modal', body,
+      actions: [{ label: 'Cancel', ghost: true, onClick: () => { st.busy = false; } }, { label: 'Generate', primary: true, icon: 'sparkles', onClick: () => {
+        if (st.results) {
+          const keep = st.results.filter((r) => r.keep && r.title.trim());
+          if (!keep.length) { App.toast('Nothing ticked to add.', { type: 'error' }); return false; }
+          keep.forEach((r) => { const hw = newHw(c, r.title.trim()); hw.blocks = [{ id: App.uid('b_'), type: 'text', text: r.text.trim() }]; hw.rubric = r.rubric; });
+          App.save(); App.refresh(); App.toast(`Added ${App.plural(keep.length, 'assignment')}.`, { type: 'success' });
+          return;
+        }
+        generate(); return false;
+      } }] });
+    paint();
+  };
+
   App.views.homeworkList = (cid) => {
     const c = App.course(cid);
     if (!c) return App.notFound('That course doesn’t exist.');
     const edit = App.ui.edit;
+    const genBtn = h('button', { class: 'btn', type: 'button', onclick: () => App.openHwGen(c) }, ic('sparkles'), 'Generate with AI');
     const head = App.pageHead('Homework', `${c.title} — write your answers and get feedback from your AI coach.`,
-      edit ? h('button', { class: 'btn primary', onclick: async () => { const t = await App.prompt('New homework', { placeholder: 'e.g. Week 1 Homework' }); if (t) { const hw = newHw(c, t); App.go(`#/c/${c.id}/hw/${hw.id}`); } } }, ic('plus'), 'Add homework') : null);
+      [genBtn, edit ? h('button', { class: 'btn primary', onclick: async () => { const t = await App.prompt('New homework', { placeholder: 'e.g. Week 1 Homework' }); if (t) { const hw = newHw(c, t); App.go(`#/c/${c.id}/hw/${hw.id}`); } } }, ic('plus'), 'Add homework') : null]);
     if (!c.homework.length) {
       return h('div', { class: 'page' }, head, h('div', { class: 'empty big' }, h('span', { class: 'empty-ico' }, ic('clipboard')), h('h3', null, 'No homework yet'),
-        h('p', { class: 'muted' }, edit ? 'Add an assignment, paste in the instructions, and you can answer it here with AI feedback.' : 'Turn on edit mode to add assignments.'),
-        edit ? h('button', { class: 'btn primary', onclick: async () => { const t = await App.prompt('New homework', { placeholder: 'e.g. Week 1 Homework' }); if (t) { const hw = newHw(c, t); App.go(`#/c/${c.id}/hw/${hw.id}`); } } }, ic('plus'), 'Add homework') : h('button', { class: 'btn', onclick: () => App.setEdit(true) }, ic('pencil'), 'Turn on edit mode')));
+        h('p', { class: 'muted' }, 'Let the AI write assignments from your lessons, or add your own. You can answer them here and get AI feedback.'),
+        h('div', { class: 'row center' }, h('button', { class: 'btn primary', onclick: () => App.openHwGen(c) }, ic('sparkles'), 'Generate from my lessons'),
+          edit ? h('button', { class: 'btn', onclick: async () => { const t = await App.prompt('New homework', { placeholder: 'e.g. Week 1 Homework' }); if (t) { const hw = newHw(c, t); App.go(`#/c/${c.id}/hw/${hw.id}`); } } }, ic('plus'), 'Add manually') : h('button', { class: 'btn', onclick: () => App.setEdit(true) }, ic('pencil'), 'Turn on edit mode'))));
     }
     const grid = h('div', { class: 'hw-grid' });
     c.homework.forEach((hw, i) => {
