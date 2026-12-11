@@ -349,12 +349,27 @@
   };
 
   /* ---------- drag & drop (reorder) ---------- */
-  let drag = null;
+  let drag = null, lastY = 0, raf = 0;
   const clearMarks = () => document.querySelectorAll('.drop-before,.drop-after,.drop-into').forEach((e) => e.classList.remove('drop-before', 'drop-after', 'drop-into'));
+  const endDrag = () => { drag = null; clearMarks(); document.body.classList.remove('dragging-section', 'dragging-any'); };
+  // Scroll the page by itself while you hold a dragged item near the top or bottom edge (faster the closer you get).
+  const tick = () => {
+    raf = 0; if (!drag) return;
+    const H = window.innerHeight, zone = Math.min(170, H * 0.28);
+    let dy = 0;
+    if (lastY < zone) dy = -Math.ceil(Math.pow((zone - Math.max(lastY, 0)) / zone, 1.6) * 38);
+    else if (lastY > H - zone) dy = Math.ceil(Math.pow((zone - Math.max(H - lastY, 0)) / zone, 1.6) * 38);
+    if (dy) window.scrollBy(0, dy);
+    raf = requestAnimationFrame(tick);
+  };
+  document.addEventListener('dragover', (e) => { if (!drag) return; lastY = e.clientY; if (!raf) raf = requestAnimationFrame(tick); }, true);
   App.dragSource = (el, data) => {
     el.draggable = true;
-    el.addEventListener('dragstart', (e) => { drag = data; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', data.id); setTimeout(() => el.classList.add('dragging'), 0); e.stopPropagation(); });
-    el.addEventListener('dragend', () => { drag = null; el.classList.remove('dragging'); clearMarks(); });
+    el.addEventListener('dragstart', (e) => {
+      drag = data; lastY = e.clientY; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', data.id); e.stopPropagation();
+      setTimeout(() => { if (!drag) return; el.classList.add('dragging'); document.body.classList.add('dragging-any'); if (data.kind === 'section') document.body.classList.add('dragging-section'); if (!raf) raf = requestAnimationFrame(tick); }, 0);
+    });
+    el.addEventListener('dragend', () => { el.classList.remove('dragging'); endDrag(); });
   };
   // axis: 'x' | 'y' decides before/after; 'into' marks the whole element as a target (append)
   App.dropTarget = (el, { accept, axis = 'y', into = false, onDrop }) => {
@@ -368,7 +383,7 @@
     el.addEventListener('drop', (e) => {
       if (!drag || !accept.includes(drag.kind) || drag.id === el.dataset.id) return;
       e.preventDefault(); e.stopPropagation();
-      const d = drag, p = pos(e); drag = null; clearMarks();
+      const d = drag, p = pos(e); endDrag();
       onDrop(d, p);
     });
   };

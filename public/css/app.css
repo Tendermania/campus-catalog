@@ -455,3 +455,15 @@ input[type=range] { accent-color: var(--accent); width: 180px; }
 .grp .sec { background: var(--surface); }
 .ol-grp { margin: 14px 4px 2px; padding: 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
 .ol-grp:first-child { margin-top: 4px; }
+
+/* ---- dragging sections: collapse everything so the list is short, and show every slot ---- */
+.dragging-section .sec-body { grid-template-rows: 0fr !important; } .dragging-section .sec.open .sec-inner { padding-bottom: 0 !important; padding-top: 0 !important; }
+.dragging-section .sec.open .sec-h { border-radius: 16px; }
+.dragging-section .grp.open .grp-inner { padding-top: 12px; }
+.dragging-section .sec-body, .dragging-section .grp-body { transition: grid-template-rows .18s ease; }
+.sec-gap-drop { display: none; font-size: 12px; font-weight: 600; color: var(--accent); letter-spacing: .02em; }
+.dragging-section .sec-gap { height: 36px; margin: -2px 0; border: 1.5px dashed var(--accent-line); border-radius: 12px; background: var(--accent-soft); transition: background .12s, border-color .12s; }
+.dragging-section .sec-gap::before { display: none; } .dragging-section .sec-gap-btn { display: none; } .dragging-section .sec-gap-drop { display: block; pointer-events: none; }
+.dragging-section .sec-gap.drop-into { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 18px -4px var(--accent); } .dragging-section .sec-gap.drop-into .sec-gap-drop { color: var(--accent-fg); }
+.sec-gap.drop-into { outline: none; }
+.dragging-any .sec.dragging { opacity: .35; }

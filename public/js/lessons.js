@@ -86,6 +86,15 @@
     App.db.ui.expanded[toSid] = true;
     App.save(); App.refresh();
   }
+  // Drop a section at an exact slot (used by the "add section here" gaps while dragging).
+  function moveSectionTo(c, sid, index, gid) {
+    const i = c.sections.findIndex((s) => s.id === sid); if (i < 0) return;
+    const [s] = c.sections.splice(i, 1);
+    if (i < index) index--;
+    s.group = gid || null;
+    c.sections.splice(Math.max(0, Math.min(index, c.sections.length)), 0, s);
+    App.fixGroups(c); App.save(); App.refresh();
+  }
   function moveSection(c, sid, refSid, pos) {
     const i = c.sections.findIndex((s) => s.id === sid); if (i < 0) return;
     const [s] = c.sections.splice(i, 1);
@@ -414,7 +423,7 @@
           h('button', { class: 'btn sm', onclick: () => App.openCourseForm(c) }, ic('pencil'), 'Course settings'),
         ] : null));
 
-    const gap = (i, gid) => h('div', { class: 'sec-gap' }, h('button', { class: 'sec-gap-btn', type: 'button', title: 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' here', 'aria-label': 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' here', onclick: () => insertSection(c, i, { group: gid || null }) }, ic('plus'), 'Add ' + App.layoutOf(c).section.toLowerCase() + ' here'));
+    const gap = (i, gid) => { const g = h('div', { class: 'sec-gap' }, h('button', { class: 'sec-gap-btn', type: 'button', title: 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' here', 'aria-label': 'Add a ' + App.layoutOf(c).section.toLowerCase() + ' here', onclick: () => insertSection(c, i, { group: gid || null }) }, ic('plus'), 'Add ' + App.layoutOf(c).section.toLowerCase() + ' here')); g.append(h('span', { class: 'sec-gap-drop' }, 'Drop here')); App.dropTarget(g, { accept: ['section'], into: true, onDrop: (d) => moveSectionTo(c, d.id, i, gid) }); return g; };
     const list = h('div', { class: 'secs' });
     const items = [];
     c.sections.forEach((s, i) => {
