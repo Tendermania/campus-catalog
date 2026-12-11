@@ -1,0 +1,8 @@
+{
+  "name": "campus-catalog",
+  "version": "1.0.0",
+  "description": "A self-hosted course platform: sections, video lessons, homework with AI feedback.",
+  "private": true,
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}

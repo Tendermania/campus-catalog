@@ -1,0 +1,4 @@
+# your course content (videos, notes, progress, API key) stays on your machine
+data/
+node_modules/
+*.zip
