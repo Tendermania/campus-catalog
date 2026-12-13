@@ -489,3 +489,5 @@ input[type=range] { accent-color: var(--accent); width: 180px; }
 .v-path { display:block; max-width:90%; overflow-wrap:anywhere; background:var(--bg-3,#1a1a22); border:1px solid var(--line,#2a2a35); padding:6px 10px; border-radius:8px; font-size:12px; margin:6px auto; text-align:center; }
 .v-path-s { overflow-wrap:anywhere; display:block; }
 .warn-t { color:#f5a97f; }
+
+.autoplay-sw { margin-right: 6px; white-space: nowrap; }

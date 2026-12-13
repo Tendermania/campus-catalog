@@ -587,7 +587,7 @@
           let n = 5;
           const ov = h('div', { class: 'upnext' }, h('div', null, h('small', null, 'Up next'), h('strong', null, next.l.title)), h('div', { class: 'row' },
             h('button', { class: 'btn primary sm', onclick: go }, ic('play'), h('span', null, `Play now (${n})`)), h('button', { class: 'btn sm', onclick: stop }, 'Cancel')));
-          const t = setInterval(() => { n--; if (n <= 0) go(); else ov.querySelector('.btn.primary span').textContent = `Play now (${n})`; }, 1000);
+          const t = setInterval(() => { if (App.db.settings.autoplayNext === false) return stop(); n--; if (n <= 0) go(); else ov.querySelector('.btn.primary span').textContent = `Play now (${n})`; }, 1000);
           function stop() { clearInterval(t); ov.remove(); }
           function go() { stop(); App.ui.autoplay = true; App.go(`#/c/${c.id}/l/${next.l.id}`); }
           App.onLeave(() => clearInterval(t));
@@ -686,7 +686,9 @@
       next ? h('a', { class: 'pn-card next', href: `#/c/${c.id}/l/${next.l.id}` }, h('div', null, h('small', null, 'Next'), h('strong', null, next.l.title)), ic('arrow-right')) : h('span'));
 
     paintDone();
-    const completeBar = h('div', { class: 'complete-bar' }, pbar, h('div', { class: 'row' }, doneBtn2, nextBtn2));
+    const autoSw = h('label', { class: 'switch autoplay-sw', title: 'When a video ends, start the next lesson automatically' },
+      h('input', { type: 'checkbox', checked: App.db.settings.autoplayNext !== false, onchange: (e) => { App.db.settings.autoplayNext = e.target.checked; App.save(); App.toast(e.target.checked ? 'Autoplay on: the next lesson starts when this one ends.' : 'Autoplay off: you’ll stay on the lesson when it ends.'); } }), h('i'), h('span', null, 'Autoplay next'));
+    const completeBar = h('div', { class: 'complete-bar' }, pbar, h('div', { class: 'row' }, next ? autoSw : null, doneBtn2, nextBtn2));
     mainEl.append(...[topbar, stage, titleRow, desc, completeBar, pn].filter(Boolean));
     layout.append(outline, mainEl, h('div', { class: 'ol-scrim', onclick: () => toggleOutline(false) }));
 
