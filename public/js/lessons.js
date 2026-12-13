@@ -576,9 +576,17 @@
         if (App.db.settings.autoComplete && vEl.duration && vEl.currentTime / vEl.duration > 0.9 && !App.isDone(l.id)) { App.setDone(l.id, true); syncDone(); }
       }, 4000));
       vEl.addEventListener('pause', rec);
-      vEl.volume = typeof App.db.settings.volume === 'number' ? Math.min(1, Math.max(0, App.db.settings.volume)) : 0.75;
-      vEl.muted = !!App.db.settings.muted;
-      vEl.addEventListener('volumechange', () => { App.db.settings.volume = Math.round(vEl.volume * 100) / 100; App.db.settings.muted = vEl.muted; App.save(); });
+      // Volume is one global setting. We apply it whenever the player (re)loads, and only save changes the viewer makes.
+      const wantVol = () => { const v = App.db.settings.volume; return typeof v === 'number' ? Math.min(1, Math.max(0, v)) : 0.75; };
+      let applying = 0;
+      const applyVol = () => { applying = Date.now(); if (Math.abs(vEl.volume - wantVol()) > 0.001) vEl.volume = wantVol(); if (vEl.muted !== !!App.db.settings.muted) vEl.muted = !!App.db.settings.muted; };
+      applyVol();
+      vEl.addEventListener('loadstart', applyVol); vEl.addEventListener('loadedmetadata', applyVol); vEl.addEventListener('canplay', applyVol); vEl.addEventListener('play', applyVol, { once: true });
+      vEl.addEventListener('volumechange', () => {
+        if (Date.now() - applying < 400) return; // echo of our own change
+        App.db.settings.volume = Math.round(vEl.volume * 100) / 100; App.db.settings.muted = vEl.muted;
+        App.save();
+      });
       vEl.addEventListener('ratechange', () => { App.db.settings.rate = vEl.playbackRate; App.save(); });
       vEl.addEventListener('error', () => { if (wrap.querySelector('.v-err')) return; wrap.append(h('div', { class: 'v-err' }, ic('alert'), h('strong', null, 'This video can’t be played'), h('span', null, 'Your browser couldn’t decode it. Convert it to MP4 (H.264 + AAC) and re-upload.'))); });
       vEl.addEventListener('ended', () => {
