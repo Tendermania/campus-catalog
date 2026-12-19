@@ -249,6 +249,28 @@ function findByName(root, names) {
   return { found };
 }
 
+
+/* ---------- quit when the last browser tab closes ---------- */
+// The app page holds an open event stream. When every stream is gone (tab or browser closed) and nobody
+// reconnects within a few seconds (a reload reconnects at once), the server exits so the console window closes.
+const AUTO_EXIT = process.env.CAMPUS_KEEP_ALIVE === '1' ? false : (sea ? true : process.env.CAMPUS_AUTOEXIT === '1');
+const EXIT_GRACE_MS = Number(process.env.CAMPUS_EXIT_GRACE_MS) || 8000;
+let liveTabs = 0, exitTimer = null;
+function keepAlive(req, res) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.write('retry: 1000\n\n');
+  liveTabs++; clearTimeout(exitTimer); exitTimer = null;
+  const beat = setInterval(() => res.write(': keep-alive\n\n'), 15000);
+  res.on('close', () => {
+    clearInterval(beat);
+    liveTabs = Math.max(0, liveTabs - 1);
+    if (AUTO_EXIT && liveTabs === 0) {
+      clearTimeout(exitTimer);
+      exitTimer = setTimeout(() => { if (liveTabs === 0) { console.log(`\n  ${APP_NAME} closed. Bye!`); process.exit(0); } }, EXIT_GRACE_MS);
+    }
+  });
+}
+
 /* ---------- database ---------- */
 let lastBackup = 0;
 function writeDb(buf) {
@@ -447,6 +469,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ok: true });
       }
     }
+    if (p === '/api/alive' && req.method === 'GET') return keepAlive(req, res);
     if (p === '/api/ping') return json(res, 200, { app: 'campus-catalog' });
     if (p === '/api/data-location' && req.method === 'GET') return json(res, 200, { dir: DATA, defaultDir: defaultData(), custom: !!readConfig().dataDir });
     if (p === '/api/data-location' && req.method === 'POST') return changeDataLocation(req, res).catch((e) => json(res, 500, { error: e.message }));
@@ -522,7 +545,7 @@ function start(port, tries = 0) {
     const shown = HOST === '0.0.0.0' ? 'localhost' : HOST === '127.0.0.1' ? 'localhost' : HOST;
     const url = `http://${shown}:${port}`;
     process.title = APP_NAME;
-    console.log(`\n  ${APP_NAME} is running →  ${url}\n  Data folder: ${DATA}\n\n  Keep this window open while you use it. Close it to quit.\n`);
+    console.log(`\n  ${APP_NAME} is running →  ${url}\n  Data folder: ${DATA}\n\n  Close the browser tab and this window closes by itself.\n`);
     if (sea || process.env.OPEN_BROWSER) openBrowser(url);
   });
 }

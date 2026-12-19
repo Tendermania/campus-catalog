@@ -398,6 +398,18 @@
     App.fixGroups(c);
     const st = App.stats(c), next = App.nextUp(c);
     const openIds = new Set(next ? [next.s.id] : c.sections[0] ? [c.sections[0].id] : []);
+    const back = App.ui.lastLesson && App.ui.lastLesson.cid === c.id ? App.ui.lastLesson.lid : null;
+    if (back) { // coming back from a lesson: make sure its section (and group) is open, then scroll to it after the page is built
+      delete App.ui.lastLesson;
+      const sec = c.sections.find((x) => x.lessons.some((l) => l.id === back));
+      if (sec) { App.db.ui.expanded[sec.id] = true; if (sec.group) App.db.ui.expanded[sec.group] = true; }
+      setTimeout(() => {
+        const el = document.querySelector(`.lcard[data-id="${back}"], .lrow[data-id="${back}"]`);
+        if (!el) return;
+        el.scrollIntoView({ block: 'center' }); el.classList.add('just-left');
+        setTimeout(() => el.classList.remove('just-left'), 2200);
+      }, 30);
+    }
 
     const hero = h('div', { class: 'hero' },
       h('div', { class: 'hero-bg', style: { background: App.coverBg(c) } }),
@@ -459,6 +471,7 @@
     const flat = App.flat(c), idx = flat.findIndex((x) => x.l.id === lid);
     if (idx < 0) return notFound('That lesson doesn’t exist.');
     const { l, s } = flat[idx];
+    App.ui.lastLesson = { cid: c.id, lid: l.id };
     const prev = flat[idx - 1], next = flat[idx + 1];
     const edit = App.ui.edit;
     if (App.db.ui.last[cid] !== lid) { App.db.ui.last[cid] = lid; App.save(); }
@@ -594,8 +607,8 @@
         if (App.db.settings.autoplayNext && next) {
           let n = 5;
           const ov = h('div', { class: 'upnext' }, h('div', null, h('small', null, 'Up next'), h('strong', null, next.l.title)), h('div', { class: 'row' },
-            h('button', { class: 'btn primary sm', onclick: go }, ic('play'), h('span', null, `Play now (${n})`)), h('button', { class: 'btn sm', onclick: stop }, 'Cancel')));
-          const t = setInterval(() => { if (App.db.settings.autoplayNext === false) return stop(); n--; if (n <= 0) go(); else ov.querySelector('.btn.primary span').textContent = `Play now (${n})`; }, 1000);
+            h('button', { class: 'btn primary sm', onclick: go }, ic('play'), h('span', { class: 'pn-lbl' }, `Play now (${n})`)), h('button', { class: 'btn sm', onclick: stop }, 'Cancel')));
+          const t = setInterval(() => { if (App.db.settings.autoplayNext === false) return stop(); n--; if (n <= 0) go(); else ov.querySelector('.pn-lbl').textContent = `Play now (${n})`; }, 1000);
           function stop() { clearInterval(t); ov.remove(); }
           function go() { stop(); App.ui.autoplay = true; App.go(`#/c/${c.id}/l/${next.l.id}`); }
           App.onLeave(() => clearInterval(t));

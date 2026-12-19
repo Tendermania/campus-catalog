@@ -242,7 +242,7 @@ input[type=range] { accent-color: var(--accent); width: 180px; }
 .ep-sec { display: flex; align-items: center; gap: 10px; } .ep-sec span { font-size: 12.5px; font-weight: 600; color: var(--text-2); } .ep-sec .input { width: 240px; }
 .pn { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 44px; padding-top: 24px; border-top: 1px solid var(--line); }
 .pn-card { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-radius: var(--r); background: var(--surface); border: 1px solid var(--line); transition: .15s; min-width: 0; } .pn-card:hover { border-color: var(--accent-line); background: var(--surface-2); }
-.pn-card.next { justify-content: space-between; text-align: right; } .pn-card div { min-width: 0; } .pn-card small { display: block; color: var(--text-3); font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; } .pn-card strong { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pn-card .ic { color: var(--text-3); }
+.pn-card.next { justify-content: space-between; text-align: left; } .pn-card div { min-width: 0; } .pn-card small { display: block; color: var(--text-3); font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; } .pn-card strong { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pn-card .ic { color: var(--text-3); }
 
 /* ===== rich content ===== */
 .blocks { display: flex; flex-direction: column; gap: 20px; }
@@ -491,3 +491,10 @@ input[type=range] { accent-color: var(--accent); width: 180px; }
 .warn-t { color:#f5a97f; }
 
 .autoplay-sw { margin-right: 6px; white-space: nowrap; }
+
+/* count badge: a true circle with the number centred */
+.nav .count { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; line-height: 1; font-variant-numeric: tabular-nums; box-sizing: border-box; }
+.nav .count.lbl { padding-top: 1.5px; }
+.upnext .btn { line-height: 1; white-space: nowrap; }
+.just-left { animation: justleft 2.2s ease-out; }
+@keyframes justleft { 0%, 35% { box-shadow: 0 0 0 2px var(--accent), 0 0 24px var(--accent-soft); } 100% { box-shadow: 0 0 0 2px transparent, 0 0 0 transparent; } }

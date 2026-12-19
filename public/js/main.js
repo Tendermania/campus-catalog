@@ -65,6 +65,7 @@
     const route = parse();
     leaveFns.forEach((f) => { try { f(); } catch {} }); leaveFns = [];
     if (route.cid && App.course(route.cid)) App.db.ui.lastCourse = route.cid;
+    if (route.name !== 'lesson' && route.name !== 'course') delete App.ui.lastLesson;
     const key = location.hash;
     const scroll = keepScroll && key === lastKey ? window.scrollY : 0;
     lastKey = key;
@@ -86,6 +87,8 @@
     if (e.key === 'Escape') app.classList.remove('rail-open');
   });
 
+  try { new EventSource('/api/alive'); } catch {} // lets the app quit when this tab is closed
+  // forget where we came from unless we're heading back to the course page
   (async () => {
     try { await App.load(); }
     catch (e) { app.replaceChildren(h('div', { class: 'page' }, h('div', { class: 'empty big' }, ic('alert'), h('h3', null, 'Can’t reach the Campus Catalog server'), h('p', { class: 'muted' }, 'Start it with “node server.js” and reload this page.')))); return; }
